@@ -2,7 +2,7 @@ import { Share } from '@capacitor/share'
 import { exerciseStore } from './storage'
 import type { ExerciseEntry, ExerciseSet } from './types'
 
-function fmtSet(s: ExerciseSet): string {
+export function fmtSet(s: ExerciseSet): string {
   if (s.durationSec !== undefined) return `${s.durationSec}s`
   return `${s.reps || '?'} reps x ${s.weight} ${s.unit}${s.rir !== undefined ? ` RIR ${s.rir}` : ''}${(s.drops ?? []).map(d => `, drop ${d.reps || '?'} reps x ${d.weight} (fallo)`).join('')}`
 }

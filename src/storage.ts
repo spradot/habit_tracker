@@ -198,8 +198,9 @@ export const exerciseStore = {
 
   forDate: (date: string) => exerciseStore.getAll().filter(e => e.date === date),
 
-  getPR: (name: string): number => {
-    const entries = exerciseStore.getAll().filter(e => e.name === name)
+  /** Best weight logged; pass the entry being edited as exceptId so it isn't compared with itself. */
+  getPR: (name: string, exceptId?: string): number => {
+    const entries = exerciseStore.getAll().filter(e => e.name === name && e.id !== exceptId)
     let max = 0
     for (const e of entries) {
       for (const s of e.sets) {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Plus, Trash2 } from 'lucide-react'
+import { Check, Pencil, Plus, Trash2 } from 'lucide-react'
 import { exerciseStore, workoutPlanStore, splitCalendarStore, refreshTodayScore } from '../storage'
 import { uid } from '../utils'
 import { SYNC_EVENT } from '../sync'
@@ -7,7 +7,9 @@ import {
   isStarted, isTimed, loadDay, makeItem, planTemplates, saveDay, withRoutine, withTemplate,
   type GymDay, type GymItem,
 } from '../gymDay'
-import type { ExerciseSet } from '../types'
+import { fmtSet } from '../shareSession'
+import type { ExerciseEntry } from '../types'
+import SetEditor, { cleanSets } from './SetEditor'
 import Card from './Card'
 
 /** Render with key={date} so a new day starts from its own state. */
@@ -31,8 +33,6 @@ export default function TodayWorkout({ date, onSaved }: { date: string; onSaved:
   const setItems = (fn: (items: GymItem[]) => GymItem[]) => setState(s => ({ ...s, items: fn(s.items) }))
   const patchItem = (key: string, patch: Partial<GymItem>) =>
     setItems(items => items.map(it => it.key === key ? { ...it, ...patch } : it))
-  const patchSet = (item: GymItem, i: number, patch: Partial<ExerciseSet>) =>
-    patchItem(item.key, { sets: item.sets.map((s, j) => j === i ? { ...s, ...patch } : s) })
 
   // Swap today's split: keep what was started, and hand today's split to the next day that had the new one.
   const changeSplit = (templateId: string) => {
@@ -45,18 +45,26 @@ export default function TodayWorkout({ date, onSaved }: { date: string; onSaved:
     setState(s => withTemplate(s, templateId))
   }
 
-  const saveItem = (item: GymItem) => {
-    const sets = item.sets.filter(s => s.reps || s.durationSec)
+  const saveItem = (item: GymItem, logged?: ExerciseEntry) => {
+    const sets = cleanSets(item.sets)
     if (!sets.length) return
-    const prevPR = exerciseStore.getPR(item.name)
-    const id = uid()
-    exerciseStore.add({
-      id, date, name: item.name, category: 'strength', sets,
-      pr: !isTimed(item.name) && Math.max(...sets.map(s => s.weight)) > prevPR,
-    })
-    patchItem(item.key, { savedId: id })
+    const id = logged?.id ?? uid()
+    const pr = !isTimed(item.name) && Math.max(...sets.map(s => s.weight)) > exerciseStore.getPR(item.name, id)
+    if (logged) exerciseStore.update({ ...logged, sets, pr })
+    else exerciseStore.add({ id, date, name: item.name, category: 'strength', sets, pr })
+    patchItem(item.key, { savedId: id, editing: false })
     refreshTodayScore()
     onSaved()
+  }
+
+  // Reopen with what is logged now, plus blank rows for the planned sets still missing.
+  const editItem = (item: GymItem, logged: ExerciseEntry) => {
+    const last = logged.sets.at(-1)
+    const missing = Math.max(0, item.sets.length - logged.sets.length)
+    patchItem(item.key, {
+      savedId: logged.id, editing: true,
+      sets: [...logged.sets, ...Array.from({ length: missing }, () => ({ reps: 0, weight: last?.weight ?? 0, unit: last?.unit ?? 'kg' as const }))],
+    })
   }
 
   const importText = () => {
@@ -76,8 +84,6 @@ export default function TodayWorkout({ date, onSaved }: { date: string; onSaved:
     setItems(items => [...items, makeItem(name, planned?.targetSets ?? 3, planned?.targetReps ?? 10)])
   }
 
-  const num = 'w-full min-w-0 bg-slate-700 rounded-lg px-2 py-2 text-sm text-center outline-none'
-
   return (
     <div className="space-y-2">
       <Card className="space-y-2">
@@ -90,75 +96,39 @@ export default function TodayWorkout({ date, onSaved }: { date: string; onSaved:
       </Card>
 
       {state.items.map(item => {
-        const saved = loggedToday.some(e => e.id === item.savedId || (!isStarted(item) && e.name === item.name))
-        const timed = isTimed(item.name)
+        const entry = loggedToday.find(e => e.id === item.savedId)
+          ?? (isStarted(item) ? undefined : loggedToday.find(e => e.name === item.name))
+        const saved = !!entry && !item.editing
         return (
           <Card key={item.key} className={`space-y-2 ${saved ? 'border border-emerald-500/40' : ''}`}>
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium flex-1">{item.name}</span>
               <span className="text-xs text-slate-400">{item.target}</span>
-              {saved ? <Check size={16} className="text-emerald-400" /> : (
+              {entry ? <Check size={16} className="text-emerald-400" /> : (
                 <button aria-label={`Quitar ${item.name}`} onClick={() => setItems(items => items.filter(it => it.key !== item.key))}
                   className="text-slate-500 p-1"><Trash2 size={14} /></button>
               )}
             </div>
 
+            {saved && (
+              <div className="flex items-end gap-2">
+                <div className="flex-1 space-y-0.5">
+                  {entry.sets.map((x, i) => <p key={i} className="text-xs text-slate-300">{i + 1}. {fmtSet(x)}</p>)}
+                </div>
+                <button onClick={() => editItem(item, entry)}
+                  className="flex items-center gap-1 bg-slate-700 rounded-lg px-3 py-2 text-xs text-emerald-400">
+                  <Pencil size={12} /> Editar / + serie
+                </button>
+              </div>
+            )}
+
             {!saved && (
               <>
-                <div className="flex gap-2 text-[10px] text-slate-500 text-center">
-                  <span className="w-4" />
-                  {timed ? <span className="flex-1">Segundos</span> : (
-                    <><span className="flex-1">Reps</span><span className="flex-1">Kg</span><span className="flex-1">RIR</span></>
-                  )}
-                </div>
-                {item.sets.map((s, i) => (
-                  <div key={i} className="space-y-1.5">
-                    <div className="flex gap-2 items-center">
-                      <span className="w-4 text-xs text-slate-500">{i + 1}</span>
-                      {timed ? (
-                        <input aria-label={`Segundos serie ${i + 1}`} className={num} type="number" inputMode="numeric"
-                          value={s.durationSec || ''} onChange={e => patchSet(item, i, { durationSec: Number(e.target.value) })} />
-                      ) : (
-                        <>
-                          <input aria-label={`Reps serie ${i + 1}`} className={num} type="number" inputMode="numeric"
-                            value={s.reps || ''} onChange={e => patchSet(item, i, { reps: Number(e.target.value) })} />
-                          <input aria-label={`Peso serie ${i + 1}`} className={num} type="number" inputMode="decimal"
-                            value={s.weight || ''} onChange={e => patchSet(item, i, { weight: Number(e.target.value) })} />
-                          <input aria-label={`RIR serie ${i + 1}`} className={num} type="number" inputMode="numeric"
-                            value={s.rir ?? ''} onChange={e => patchSet(item, i, { rir: e.target.value === '' ? undefined : Number(e.target.value) })} />
-                        </>
-                      )}
-                    </div>
-
-                    {!timed && (
-                      <label className="flex items-center gap-2 pl-6 text-xs text-slate-400">
-                        <input type="checkbox" className="w-4 h-4 accent-emerald-500" checked={!!s.drops}
-                          onChange={e => patchSet(item, i, { drops: e.target.checked ? [{ reps: 0, weight: 0 }] : undefined })} />
-                        Drop set (bajar peso y seguir al fallo)
-                      </label>
-                    )}
-                    {s.drops?.map((drop, k) => (
-                      <div key={k} className="flex gap-2 items-center">
-                        <span className="w-4 text-xs text-amber-400">↓</span>
-                        <input aria-label={`Reps bajada ${k + 1}`} className={num} type="number" placeholder="Reps" value={drop.reps || ''}
-                          onChange={e => patchSet(item, i, { drops: s.drops!.map((d, j) => j === k ? { ...d, reps: Number(e.target.value) } : d) })} />
-                        <input aria-label={`Peso bajada ${k + 1}`} className={num} type="number" placeholder="Kg" value={drop.weight || ''}
-                          onChange={e => patchSet(item, i, { drops: s.drops!.map((d, j) => j === k ? { ...d, weight: Number(e.target.value) } : d) })} />
-                        <span className="flex-1 text-xs text-slate-500">fallo</span>
-                      </div>
-                    ))}
-                    {s.drops && (
-                      <button onClick={() => patchSet(item, i, { drops: [...s.drops!, { reps: 0, weight: 0 }] })}
-                        className="pl-6 text-xs text-amber-400">+ Bajar peso otra vez</button>
-                    )}
-                  </div>
-                ))}
-                <div className="flex items-center gap-3">
-                  <button onClick={() => patchItem(item.key, { sets: [...item.sets, { ...item.sets.at(-1)!, reps: 0, rir: undefined, drops: undefined }] })}
-                    className="text-xs text-emerald-400">+ Serie</button>
-                  <button onClick={() => saveItem(item)} disabled={!isStarted(item)}
-                    className="ml-auto bg-emerald-600 rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-40">Guardar ejercicio</button>
-                </div>
+                <SetEditor sets={item.sets} timed={isTimed(item.name)} onChange={sets => patchItem(item.key, { sets })} />
+                <button onClick={() => saveItem(item, entry)} disabled={!cleanSets(item.sets).length}
+                  className="w-full bg-emerald-600 rounded-lg py-2.5 text-sm font-medium disabled:opacity-40">
+                  {entry ? 'Guardar cambios' : 'Guardar ejercicio'}
+                </button>
               </>
             )}
           </Card>

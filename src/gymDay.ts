@@ -11,6 +11,7 @@ export interface GymItem {
   target: string
   sets: ExerciseSet[]
   savedId?: string
+  editing?: boolean // saved, but reopened to correct it or add sets
 }
 export interface GymDay { templateId: string; items: GymItem[] }
 

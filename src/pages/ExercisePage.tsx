@@ -7,6 +7,7 @@ import { getWorkoutRecommendation, type WorkoutRecommendation } from '../gemini'
 import { DEFAULT_PLAN_TEMPLATES, getMuscleGroups } from '../exerciseData'
 import Card from '../components/Card'
 import TodayWorkout from '../components/TodayWorkout'
+import SetEditor, { cleanSets } from '../components/SetEditor'
 import SplitCalendar from '../components/SplitCalendar'
 import { shareSession } from '../shareSession'
 import { SYNC_EVENT } from '../sync'
@@ -201,19 +202,14 @@ export default function ExercisePage() {
 
   const startEdit = (e: ExerciseEntry) => { setEditSets(e.sets.map(s => ({ ...s }))); setEditingId(e.id) }
   const cancelEdit = () => setEditingId(null)
-  const updateEditSet = (i: number, field: keyof ExerciseSet, val: string) => {
-    setEditSets(prev => {
-      const next = [...prev]
-      next[i] = { ...next[i], [field]: field === 'unit' ? val : field === 'rir' && val === '' ? undefined : Number(val) }
-      return next
-    })
-  }
   const saveEdit = (entry: ExerciseEntry) => {
-    const prevPR = exerciseStore.getPR(entry.name)
-    const maxWeight = Math.max(...editSets.map(s => s.weight), 0)
+    const prevPR = exerciseStore.getPR(entry.name, entry.id)
+    const sets = cleanSets(editSets)
+    if (!sets.length) return
+    const maxWeight = Math.max(...sets.map(s => s.weight), 0)
     const isTimed = editSets[0]?.durationSec !== undefined
     const isPR = entry.category === 'strength' && !isTimed && maxWeight > prevPR && maxWeight > 0
-    exerciseStore.update({ ...entry, sets: editSets, pr: isPR })
+    exerciseStore.update({ ...entry, sets, pr: isPR })
     setEditingId(null)
     reload()
     refreshTodayScore()
@@ -518,32 +514,7 @@ export default function ExercisePage() {
                   <div className="mt-3 border-t border-slate-700 pt-2 space-y-2">
                     {editingId === e.id ? (
                       <>
-                        {editSets.map((s, i) => (
-                          <div key={i} className="flex gap-2 items-center">
-                            <span className="text-xs text-slate-500 w-9">Set {i + 1}</span>
-                            {s.durationSec !== undefined ? (
-                              <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" placeholder="Seconds" value={s.durationSec || ''} onChange={ev => updateEditSet(i, 'durationSec', ev.target.value)} />
-                            ) : (
-                              <>
-                                <input className="flex-1 min-w-0 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" value={s.reps || ''} onChange={ev => updateEditSet(i, 'reps', ev.target.value)} />
-                                <input className="flex-1 min-w-0 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" value={s.weight || ''} onChange={ev => updateEditSet(i, 'weight', ev.target.value)} />
-                                <input className="w-12 min-w-0 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" placeholder="RIR" value={s.rir ?? ''} onChange={ev => updateEditSet(i, 'rir', ev.target.value)} />
-                                <select className="bg-slate-700 rounded-lg px-1 py-1 text-sm outline-none" value={s.unit} onChange={ev => updateEditSet(i, 'unit', ev.target.value)}>
-                                  <option value="kg">kg</option>
-                                  <option value="lbs">lbs</option>
-                                </select>
-                              </>
-                            )}
-                            {editSets.length > 1 && <button onClick={() => setEditSets(prev => prev.filter((_, j) => j !== i))} className="text-slate-500 active:text-rose-400"><Trash2 size={14} /></button>}
-                          </div>
-                        ))}
-                        <button onClick={() => setEditSets(prev => {
-                          const last = prev[prev.length - 1]
-                          return [...prev, last?.durationSec !== undefined
-                            ? { reps: 0, weight: 0, unit: 'kg' as const, durationSec: last.durationSec }
-                            : { reps: 0, weight: last?.weight ?? 0, unit: last?.unit ?? 'kg' }
-                          ]
-                        })} className="text-xs text-emerald-400">+ Add set</button>
+                        <SetEditor sets={editSets} timed={editSets[0]?.durationSec !== undefined} onChange={setEditSets} />
                         <div className="flex gap-2 pt-1">
                           <button onClick={cancelEdit} className="flex-1 bg-slate-700 rounded-xl py-1.5 text-xs">Cancel</button>
                           <button onClick={() => saveEdit(e)} className="flex-1 bg-emerald-600 rounded-xl py-1.5 text-xs font-medium">Save</button>
