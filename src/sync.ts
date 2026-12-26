@@ -40,11 +40,20 @@ export function resetSyncState() {
 
 let seq = 0
 let timer: ReturnType<typeof setTimeout> | undefined
+let allowed = false
+/** Writes still queue while sync is off; they are sent once the owner signs in. */
+export const setSyncAllowed = (value: boolean) => { allowed = value }
+let muted = false
+/** For default data on a new device: the first pull uploads only what the remote is missing. */
+export function withoutPush(fn: () => void) {
+  muted = true
+  try { fn() } finally { muted = false }
+}
 let flushing: Promise<void> | null = null
 let accepted: { op: Op; at: number }[] = []
 
 function enqueue(table: string, keyColumn: KeyColumn, entries: { key: string; row: Row | null }[]) {
-  if (!supabase || !entries.length) return
+  if (!supabase || muted || !entries.length) return
   const keys = new Set(entries.map(e => e.key))
   const ops = entries.map(e => ({ seq: `${Date.now()}-${seq++}`, table, keyColumn, ...e }))
   writeOutbox([...readOutbox().filter(o => o.table !== table || !keys.has(o.key)), ...ops])
@@ -92,7 +101,7 @@ async function flushOnce() {
 }
 
 export function flush(): Promise<void> {
-  if (!supabase) return Promise.resolve()
+  if (!supabase || !allowed) return Promise.resolve()
   flushing ??= flushOnce().finally(() => { flushing = null })
   return flushing
 }
@@ -125,7 +134,7 @@ const sortKey = (r: Row) => `${r.date ?? r.name ?? ''} ${r.time ?? ''}`
 
 /** Returns false when the table could not be read; local data is then left untouched. */
 export async function pullTable<T>(t: SyncTable<T>): Promise<boolean> {
-  if (!supabase) return false
+  if (!supabase || !allowed) return false
   const keyColumn = t.keyColumn ?? 'id'
   const startedAt = Date.now()
   delete syncErrors[t.table]

@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 
 const CONFIG_KEY = 'ht_supabase'
+export const AUTH_STORAGE_KEY = 'ht_auth'
 export const DEFAULT_SUPABASE_URL = 'https://ursjytenjmaeazmijtaw.supabase.co'
 
 interface SupabaseConfig { url: string; key: string }
@@ -33,4 +34,6 @@ const stored = storedConfig()
 const url = stored?.url ?? (import.meta.env.VITE_SUPABASE_URL as string)
 const key = stored?.key ?? ((import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) as string)
 
-export const supabase = url && key ? createClient(url, key) : null
+export const supabase = url && key
+  ? createClient(url, key, { auth: { storageKey: AUTH_STORAGE_KEY, detectSessionInUrl: false } })
+  : null

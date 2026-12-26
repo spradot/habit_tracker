@@ -1,5 +1,6 @@
 -- HabitTrack: gym sync between the app and Claude.
 -- Run once in Supabase → SQL Editor. Only adds tables; safe to re-run.
+-- The tables start locked: run auth.sql afterwards to give access to the owner account.
 
 -- Which split goes on each day. Written by the app and by Claude.
 create table if not exists split_calendar (
@@ -29,9 +30,3 @@ create table if not exists gym_commands (
 alter table split_calendar enable row level security;
 alter table gym_days       enable row level security;
 alter table gym_commands   enable row level security;
-drop policy if exists "allow all" on split_calendar;
-drop policy if exists "allow all" on gym_days;
-drop policy if exists "allow all" on gym_commands;
-create policy "allow all" on split_calendar for all using (true) with check (true);
-create policy "allow all" on gym_days       for all using (true) with check (true);
-create policy "allow all" on gym_commands   for all using (true) with check (true);

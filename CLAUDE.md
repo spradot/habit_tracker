@@ -37,7 +37,8 @@ Everything is `localStorage` — no backend, no account needed. Keys:
 - `ht_food_cache` — `Record<barcode, FoodCacheEntry>` (7-day TTL)
 
 When Supabase is configured (Settings or build variables), `src/sync.ts` syncs these lists through an
-offline outbox. To read or change the user's gym data from Claude, follow `docs/claude-gym.md`.
+offline outbox. Access needs the owner's login (`src/auth.ts`, `supabase/auth.sql`); the app must stay usable
+without a session or signal. To read or change the user's gym data from Claude, follow `docs/claude-gym.md`.
 
 ## External APIs (all free, no signup for basic use)
 - **Open Food Facts** — `world.openfoodfacts.org` — barcode + search. No key required.

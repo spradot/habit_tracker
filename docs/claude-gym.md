@@ -1,7 +1,8 @@
 # Claude como coach del gym
 
 Instrucciones para un proyecto de Claude con el conector de Supabase activado
-(proyecto `ursjytenjmaeazmijtaw`). Antes hay que ejecutar `supabase/gym_sync.sql`.
+(proyecto `ursjytenjmaeazmijtaw`). Antes hay que ejecutar `supabase/gym_sync.sql`
+y después `supabase/auth.sql`. El conector entra como administrador, así que no necesita iniciar sesión.
 
 La app sube cada cambio a los pocos segundos y busca novedades al abrirse, al volver a primer plano y cada 60 s.
 Fechas siempre `YYYY-MM-DD` en la hora local del usuario. Pesos en kg.

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { LayoutDashboard, Utensils, Dumbbell, Scale, Footprints, Settings, Activity, ListChecks } from 'lucide-react'
 import { syncAllFromRemote, backfillScores, exerciseLibraryStore, exerciseStore, splitCalendarStore } from './storage'
 import { supabase } from './supabase'
+import { checkAccess } from './auth'
 import { flush, syncErrors } from './sync'
 import { pullGymCommands, uploadToday, notifySynced } from './gymDay'
 import { installWeekendSplit } from './weekendSplit'
@@ -36,15 +37,19 @@ export default function App() {
       return
     }
     let running = false
-    const sync = async (full: boolean) => {
+    let synced = false // the first sync that gets through is a full one
+    const sync = async () => {
       if (running) return
       running = true
       try {
+        if (!await checkAccess()) return
+        const full = !synced
         if (full) {
           await syncAllFromRemote()
           if (!syncErrors.workout_plans) installWeekendSplit()
           backfillScores()
           uploadToday()
+          synced = true
         } else {
           await flush()
           await Promise.all([exerciseStore.syncFromRemote(), splitCalendarStore.syncFromRemote()])
@@ -55,9 +60,9 @@ export default function App() {
         notifySynced()
       }
     }
-    void sync(true)
+    void sync()
     // pick up what Claude changed while the app was open or in the background
-    const refresh = () => { if (document.visibilityState === 'visible') void sync(false) }
+    const refresh = () => { if (document.visibilityState === 'visible') void sync() }
     const timer = setInterval(refresh, 60_000)
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('online', refresh)
