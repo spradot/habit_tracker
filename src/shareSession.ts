@@ -4,7 +4,7 @@ import type { ExerciseEntry, ExerciseSet } from './types'
 
 function fmtSet(s: ExerciseSet): string {
   if (s.durationSec !== undefined) return `${s.durationSec}s`
-  return `${s.reps || '?'} reps x ${s.weight} ${s.unit}${s.rir !== undefined ? ` RIR ${s.rir}` : ''}`
+  return `${s.reps || '?'} reps x ${s.weight} ${s.unit}${s.rir !== undefined ? ` RIR ${s.rir}` : ''}${(s.drops ?? []).map(d => `, drop ${d.reps || '?'} reps x ${d.weight} (fallo)`).join('')}`
 }
 
 function fmtEntry(e: ExerciseEntry): string {

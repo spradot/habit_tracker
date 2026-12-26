@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { LayoutDashboard, Utensils, Dumbbell, Scale, Footprints, Settings, Activity, ListChecks } from 'lucide-react'
 import { syncAllFromRemote, backfillScores, exerciseLibraryStore } from './storage'
+import { installWeekendSplit } from './weekendSplit'
 import HabitsPage from './pages/HabitsPage'
 import Dashboard from './pages/Dashboard'
 import CaloriesPage from './pages/CaloriesPage'
@@ -29,6 +30,7 @@ export default function App() {
     exerciseLibraryStore.seedIfEmpty()
     backfillScores()
     syncAllFromRemote().then(() => {
+      installWeekendSplit()
       exerciseLibraryStore.seedIfEmpty()
       backfillScores()
     })

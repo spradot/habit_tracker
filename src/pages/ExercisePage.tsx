@@ -6,6 +6,7 @@ import type { ExerciseEntry, ExerciseSet, WeeklyPlan, WorkoutTemplate, MuscleGro
 import { getWorkoutRecommendation, type WorkoutRecommendation } from '../gemini'
 import { DEFAULT_PLAN_TEMPLATES, getMuscleGroups } from '../exerciseData'
 import Card from '../components/Card'
+import TodayWorkout from '../components/TodayWorkout'
 import SplitCalendar from '../components/SplitCalendar'
 import { shareSession } from '../shareSession'
 
@@ -347,6 +348,8 @@ export default function ExercisePage() {
             </Card>
           )}
 
+          {date === today() && <TodayWorkout onSaved={() => { reload(); loadAllNames() }} />}
+
           <button onClick={() => setShowForm(v => !v)} className="w-full bg-emerald-600 rounded-2xl py-3 flex items-center justify-center gap-2 text-sm font-medium">
             <Plus size={18} /> Log Exercise
           </button>
@@ -553,6 +556,7 @@ export default function ExercisePage() {
                                 <span>{s.reps} reps</span>
                                 <span>{s.weight} {s.unit}</span>
                                 {s.rir !== undefined && <span>RIR {s.rir}</span>}
+                                {s.drops?.map((d, k) => <span key={k} className="text-amber-400">↓ {d.reps}×{d.weight}</span>)}
                                 <span className="text-slate-500">{Math.round(s.reps * s.weight)} vol</span>
                               </>
                             )}

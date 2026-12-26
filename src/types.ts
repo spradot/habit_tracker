@@ -17,6 +17,7 @@ export interface ExerciseSet {
   unit: 'kg' | 'lbs'
   durationSec?: number  // for time-based sets (plank, holds)
   rir?: number          // reps in reserve
+  drops?: { reps: number; weight: number }[] // drop set: lower the weight and go to failure
 }
 
 export interface ExerciseEntry {

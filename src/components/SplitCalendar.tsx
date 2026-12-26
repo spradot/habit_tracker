@@ -59,7 +59,8 @@ export default function SplitCalendar() {
     const filled = { ...calendar }
     for (const day of upcomingDays()) {
       if (exerciseStore.forDate(localDateStr(day)).length) continue // already trained
-      filled[localDateStr(day)] = gymDays.includes(day.getDay()) ? splits[next++ % splits.length].id : 'rest'
+      filled[localDateStr(day)] = !plan.floating ? plan.schedule[day.getDay()] ?? 'rest'
+        : gymDays.includes(day.getDay()) ? splits[next++ % splits.length].id : 'rest'
     }
     update(filled)
   }
@@ -67,8 +68,8 @@ export default function SplitCalendar() {
   return (
     <div className="space-y-3">
       <Card className="space-y-3">
-        <p className="text-sm font-medium">Días que vas al gym</p>
-        <div className="grid grid-cols-7 gap-1">
+        <p className="text-sm font-medium">{plan.floating ? 'Días que vas al gym' : plan.name}</p>
+        {plan.floating && <div className="grid grid-cols-7 gap-1">
           {WEEKDAYS.map(([dow, label]) => (
             <button key={dow}
               onClick={() => setGymDays(d => d.includes(dow) ? d.filter(x => x !== dow) : [...d, dow])}
@@ -76,7 +77,7 @@ export default function SplitCalendar() {
               {label}
             </button>
           ))}
-        </div>
+        </div>}
         <button onClick={autoFill} disabled={!splits.length}
           className="w-full bg-emerald-600 rounded-xl py-2.5 text-sm font-medium disabled:opacity-40">
           Rellenar próximos {DAYS_AHEAD} días
