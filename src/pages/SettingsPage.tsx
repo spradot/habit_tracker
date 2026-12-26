@@ -6,6 +6,7 @@ import { isNativeAndroid, syncHealthConnect } from '../healthConnect'
 import { ACTIVITY_LABELS } from '../tdee'
 import type { Settings, PersonalStats } from '../types'
 import Card from '../components/Card'
+import SupabaseCard from '../components/SupabaseCard'
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings>(settingsStore.get())
@@ -75,6 +76,8 @@ export default function SettingsPage() {
         {!isNativeAndroid() && <p className="text-xs text-amber-400">Solo disponible en la app Android.</p>}
         {syncMsg && <p className="text-xs text-slate-300">{syncMsg}</p>}
       </Card>
+
+      <SupabaseCard />
 
       {/* Daily goals */}
       <Card className="space-y-3">

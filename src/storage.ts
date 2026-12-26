@@ -1,11 +1,12 @@
 import type {
-  FoodEntry, ExerciseEntry, WeightEntry, StepsEntry, Settings, FoodCacheEntry,
+  FoodEntry, ExerciseEntry, ExerciseSet, WeightEntry, StepsEntry, Settings, FoodCacheEntry,
   WeeklyPlan, WorkoutTemplate, BodyMeasurement, SleepEntry, DayScore, Badge, BadgeId, RewardState,
   ExerciseLibraryEntry, HabitDef, HabitLog, JournalEntry, MealPrep,
 } from './types'
 import { today, last7Days, uid, localDateStr } from './utils'
 import { getMuscleGroups, EXERCISE_MUSCLE_MAP } from './exerciseData'
 import { supabase } from './supabase'
+import { pullTable, pushRows, deleteRows, flush, type Row, type SyncTable } from './sync'
 
 const KEYS = {
   food: 'ht_food',
@@ -39,42 +40,139 @@ function save<T>(key: string, value: T) {
   localStorage.setItem(key, JSON.stringify(value))
 }
 
+// ── Synced tables: how each local list maps to its Supabase table ─────────────
+const opt = <T>(v: unknown) => (v ?? undefined) as T | undefined
+
+function table<T>(key: string, t: Omit<SyncTable<T>, 'getLocal' | 'saveLocal'>): SyncTable<T> {
+  return { ...t, getLocal: () => load<T[]>(key, []), saveLocal: items => save(key, items) }
+}
+
+const foodTable = table<FoodEntry>(KEYS.food, {
+  table: 'food_entries',
+  toRow: e => ({
+    id: e.id, date: e.date, time: e.time, name: e.name, calories: e.calories,
+    protein: e.protein, carbs: e.carbs, fat: e.fat, serving_size: e.servingSize, barcode: e.barcode ?? null,
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, time: r.time, name: r.name, calories: r.calories,
+    protein: r.protein, carbs: r.carbs, fat: r.fat, servingSize: r.serving_size, barcode: opt(r.barcode),
+  }) as FoodEntry,
+})
+
+const exerciseTable = table<ExerciseEntry>(KEYS.exercise, {
+  table: 'exercise_entries',
+  toRow: e => ({
+    id: e.id, date: e.date, name: e.name, category: e.category, sets: e.sets,
+    duration_min: e.durationMin ?? null, notes: e.notes ?? null, pr: e.pr ?? false,
+    muscle_groups: exerciseLibraryStore.findByName(e.name)?.muscleGroups ?? getMuscleGroups(e.name),
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, name: r.name, category: r.category,
+    sets: ((r.sets ?? []) as Partial<ExerciseSet>[]).map(x => ({ ...x, reps: x.reps ?? 0, weight: x.weight ?? 0, unit: x.unit ?? 'kg' })),
+    durationMin: opt(r.duration_min), notes: opt(r.notes), pr: r.pr ?? false,
+  }) as ExerciseEntry,
+})
+
+const weightTable = table<WeightEntry>(KEYS.weight, {
+  table: 'weight_entries',
+  toRow: e => ({ id: e.id, date: e.date, time: e.time, weight: e.weight, notes: e.notes ?? null }),
+  fromRow: r => ({ id: r.id, date: r.date, time: r.time, weight: r.weight, notes: opt(r.notes) }) as WeightEntry,
+})
+
+const stepsTable = table<StepsEntry>(KEYS.steps, {
+  table: 'steps_entries', keyColumn: 'date',
+  toRow: e => ({ id: e.id, date: e.date, steps: e.steps, source: e.source ?? 'manual' }),
+  fromRow: r => ({ id: r.id, date: r.date, steps: r.steps, source: r.source }) as StepsEntry,
+})
+
+const libraryTable = table<ExerciseLibraryEntry>(KEYS.exerciseLibrary, {
+  table: 'exercises', matchColumn: 'name',
+  toRow: e => ({ id: e.id, name: e.name, muscle_groups: e.muscleGroups, category: e.category }),
+  fromRow: r => ({
+    id: r.id, name: r.name, muscleGroups: r.muscle_groups ?? [], category: r.category ?? 'strength',
+  }) as ExerciseLibraryEntry,
+})
+
+const habitTable = table<HabitLog>(KEYS.habitLogs, {
+  table: 'habit_logs',
+  toRow: l => ({ id: l.id, habit_id: l.habitId, date: l.date, value: l.value }),
+  fromRow: r => ({ id: r.id, habitId: r.habit_id, date: r.date, value: r.value }) as HabitLog,
+})
+
+const planTable = table<WeeklyPlan>(KEYS.workoutPlans, {
+  table: 'workout_plans',
+  toRow: p => ({
+    id: p.id, name: p.name, schedule: p.schedule, templates: p.templates, floating: p.floating, active: p.active,
+  }),
+  fromRow: r => ({
+    id: r.id, name: r.name, schedule: r.schedule, templates: r.templates,
+    floating: r.floating, active: r.active, createdAt: r.created_at ?? '',
+  }) as WeeklyPlan,
+})
+
+const measurementTable = table<BodyMeasurement>(KEYS.bodyMeasurements, {
+  table: 'body_measurements',
+  toRow: e => ({
+    id: e.id, date: e.date, waist_cm: e.waistCm ?? null, belly_cm: e.bellyCm ?? null,
+    chest_cm: e.chestCm ?? null, left_arm_cm: e.leftArmCm ?? null, right_arm_cm: e.rightArmCm ?? null,
+    hips_and_buttocks_cm: e.hipsAndButtocksCm ?? null, notes: e.notes ?? null,
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, waistCm: opt(r.waist_cm), bellyCm: opt(r.belly_cm), chestCm: opt(r.chest_cm),
+    leftArmCm: opt(r.left_arm_cm), rightArmCm: opt(r.right_arm_cm),
+    hipsAndButtocksCm: opt(r.hips_and_buttocks_cm), notes: opt(r.notes),
+  }) as BodyMeasurement,
+})
+
+const sleepTable = table<SleepEntry>(KEYS.sleep, {
+  table: 'sleep_entries', keyColumn: 'date',
+  toRow: e => ({
+    id: e.id, date: e.date, bedtime_iso: e.bedtimeISO, wake_iso: e.wakeISO,
+    quality_score: e.qualityScore ?? null, notes: e.notes ?? null,
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, bedtimeISO: r.bedtime_iso, wakeISO: r.wake_iso,
+    qualityScore: opt(r.quality_score), notes: opt(r.notes),
+  }) as SleepEntry,
+})
+
+const calendarRow = ([date, templateId]: [string, string]): Row => ({ date, template_id: templateId })
+const calendarTable: SyncTable<[string, string]> = {
+  table: 'split_calendar', keyColumn: 'date',
+  getLocal: () => Object.entries(load<Record<string, string>>(KEYS.splitCalendar, {})),
+  saveLocal: items => save(KEYS.splitCalendar, Object.fromEntries(items)),
+  toRow: calendarRow,
+  fromRow: r => [r.date as string, r.template_id as string],
+}
+
 // ── Food ─────────────────────────────────────────────────────────────────────
 export const foodStore = {
   getAll: () => load<FoodEntry[]>(KEYS.food, []),
   save: (entries: FoodEntry[]) => save(KEYS.food, entries),
 
+  /** Import from Health Connect: replaces rows with the same id and drops the stale ones. */
+  importRows: (rows: FoodEntry[], staleIds: string[]) => {
+    const drop = new Set([...rows.map(r => r.id), ...staleIds])
+    foodStore.save([...foodStore.getAll().filter(e => !drop.has(e.id)), ...rows])
+    deleteRows(foodTable.table, staleIds)
+    pushRows(foodTable.table, rows.map(foodTable.toRow))
+  },
+
   /** @deprecated Manual food entry was removed; meals are imported from Fitia via Health Connect. */
   add: (entry: FoodEntry) => {
     const all = foodStore.getAll()
     foodStore.save([...all, entry])
-    supabase?.from('food_entries').insert({
-      id: entry.id, date: entry.date, time: entry.time,
-      name: entry.name, calories: entry.calories,
-      protein: entry.protein, carbs: entry.carbs, fat: entry.fat,
-      serving_size: entry.servingSize, barcode: entry.barcode ?? null,
-    }).then(({ error }) => { if (error) console.warn('Supabase food insert:', error.message) })
+    pushRows(foodTable.table, [foodTable.toRow(entry)])
   },
 
   remove: (id: string) => {
     foodStore.save(foodStore.getAll().filter(e => e.id !== id))
-    supabase?.from('food_entries').delete().eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase food delete:', error.message) })
+    deleteRows(foodTable.table, [id])
   },
 
   forDate: (date: string) => foodStore.getAll().filter(e => e.date === date),
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('food_entries').select('*').order('date').order('time')
-    if (error || !data) return
-    const entries: FoodEntry[] = data.map(r => ({
-      id: r.id, date: r.date, time: r.time, name: r.name,
-      calories: r.calories, protein: r.protein, carbs: r.carbs, fat: r.fat,
-      servingSize: r.serving_size, barcode: r.barcode ?? undefined,
-    }))
-    save(KEYS.food, entries)
-  },
+  syncFromRemote: () => pullTable(foodTable),
 }
 
 // ── Exercise ──────────────────────────────────────────────────────────────────
@@ -85,29 +183,17 @@ export const exerciseStore = {
   add: (entry: ExerciseEntry) => {
     const all = exerciseStore.getAll()
     exerciseStore.save([...all, entry])
-    supabase?.from('exercise_entries').insert({
-      id: entry.id, date: entry.date, name: entry.name,
-      category: entry.category, sets: entry.sets,
-      duration_min: entry.durationMin ?? null,
-      notes: entry.notes ?? null, pr: entry.pr ?? false,
-      muscle_groups: getMuscleGroups(entry.name),
-    }).then(({ error }) => { if (error) console.warn('Supabase exercise insert:', error.message) })
+    pushRows(exerciseTable.table, [exerciseTable.toRow(entry)])
   },
 
   remove: (id: string) => {
     exerciseStore.save(exerciseStore.getAll().filter(e => e.id !== id))
-    supabase?.from('exercise_entries').delete().eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase exercise delete:', error.message) })
+    deleteRows(exerciseTable.table, [id])
   },
 
   update: (entry: ExerciseEntry) => {
     exerciseStore.save(exerciseStore.getAll().map(e => e.id === entry.id ? entry : e))
-    supabase?.from('exercise_entries').update({
-      sets: entry.sets, duration_min: entry.durationMin ?? null,
-      notes: entry.notes ?? null, pr: entry.pr ?? false,
-      muscle_groups: getMuscleGroups(entry.name),
-    }).eq('id', entry.id)
-      .then(({ error }) => { if (error) console.warn('Supabase exercise update:', error.message) })
+    pushRows(exerciseTable.table, [exerciseTable.toRow(entry)])
   },
 
   forDate: (date: string) => exerciseStore.getAll().filter(e => e.date === date),
@@ -123,18 +209,7 @@ export const exerciseStore = {
     return max
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('exercise_entries').select('*').order('date')
-    if (error || !data) return
-    const entries: ExerciseEntry[] = data.map(r => ({
-      id: r.id, date: r.date, name: r.name,
-      category: r.category, sets: r.sets,
-      durationMin: r.duration_min ?? undefined,
-      notes: r.notes ?? undefined, pr: r.pr ?? false,
-    }))
-    save(KEYS.exercise, entries)
-  },
+  syncFromRemote: () => pullTable(exerciseTable),
 }
 
 // ── Weight ────────────────────────────────────────────────────────────────────
@@ -145,16 +220,18 @@ export const weightStore = {
   add: (entry: WeightEntry) => {
     const all = weightStore.getAll()
     weightStore.save([...all, entry])
-    supabase?.from('weight_entries').insert({
-      id: entry.id, date: entry.date, time: entry.time,
-      weight: entry.weight, notes: entry.notes ?? null,
-    }).then(({ error }) => { if (error) console.warn('Supabase weight insert:', error.message) })
+    pushRows(weightTable.table, [weightTable.toRow(entry)])
+  },
+
+  importRows: (rows: WeightEntry[]) => {
+    const ids = new Set(rows.map(r => r.id))
+    weightStore.save([...weightStore.getAll().filter(e => !ids.has(e.id)), ...rows])
+    pushRows(weightTable.table, rows.map(weightTable.toRow))
   },
 
   remove: (id: string) => {
     weightStore.save(weightStore.getAll().filter(e => e.id !== id))
-    supabase?.from('weight_entries').delete().eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase weight delete:', error.message) })
+    deleteRows(weightTable.table, [id])
   },
 
   latest: () => {
@@ -162,16 +239,7 @@ export const weightStore = {
     return all.length ? all[all.length - 1] : null
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('weight_entries').select('*').order('date').order('time')
-    if (error || !data) return
-    const entries: WeightEntry[] = data.map(r => ({
-      id: r.id, date: r.date, time: r.time,
-      weight: r.weight, notes: r.notes ?? undefined,
-    }))
-    save(KEYS.weight, entries)
-  },
+  syncFromRemote: () => pullTable(weightTable),
 }
 
 // ── Steps ─────────────────────────────────────────────────────────────────────
@@ -185,26 +253,15 @@ export const stepsStore = {
     // One entry per day — upsert by date
     const all = stepsStore.getAll().filter(e => e.date !== entry.date)
     stepsStore.save([...all, entry])
-    supabase?.from('steps_entries').upsert({
-      id: entry.id, date: entry.date, steps: entry.steps, source: entry.source ?? 'manual',
-    }).then(({ error }) => { if (error) console.warn('Supabase steps upsert:', error.message) })
+    pushRows(stepsTable.table, [stepsTable.toRow(entry)], 'date')
   },
 
   remove: (date: string) => {
-    const entry = stepsStore.forDate(date)
     stepsStore.save(stepsStore.getAll().filter(e => e.date !== date))
-    if (entry) supabase?.from('steps_entries').delete().eq('id', entry.id)
+    deleteRows(stepsTable.table, [date], 'date')
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('steps_entries').select('*').order('date')
-    if (error || !data) return
-    const entries: StepsEntry[] = data.map(r => ({
-      id: r.id, date: r.date, steps: r.steps, source: r.source,
-    }))
-    save(KEYS.steps, entries)
-  },
+  syncFromRemote: () => pullTable(stepsTable),
 }
 
 // ── Exercise Library ──────────────────────────────────────────────────────────
@@ -219,24 +276,17 @@ export const exerciseLibraryStore = {
 
   add: (entry: ExerciseLibraryEntry) => {
     exerciseLibraryStore.save([...exerciseLibraryStore.getAll(), entry])
-    supabase?.from('exercises').insert({
-      id: entry.id, name: entry.name,
-      muscle_groups: entry.muscleGroups, category: entry.category,
-    }).then(({ error }) => { if (error) console.warn('Supabase exercises insert:', error.message) })
+    pushRows(libraryTable.table, [libraryTable.toRow(entry)])
   },
 
   update: (entry: ExerciseLibraryEntry) => {
     exerciseLibraryStore.save(exerciseLibraryStore.getAll().map(e => e.id === entry.id ? entry : e))
-    supabase?.from('exercises').update({
-      name: entry.name, muscle_groups: entry.muscleGroups, category: entry.category,
-    }).eq('id', entry.id)
-      .then(({ error }) => { if (error) console.warn('Supabase exercises update:', error.message) })
+    pushRows(libraryTable.table, [libraryTable.toRow(entry)])
   },
 
   remove: (id: string) => {
     exerciseLibraryStore.save(exerciseLibraryStore.getAll().filter(e => e.id !== id))
-    supabase?.from('exercises').delete().eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase exercises delete:', error.message) })
+    deleteRows(libraryTable.table, [id])
   },
 
   seedIfEmpty: () => {
@@ -248,28 +298,15 @@ export const exerciseLibraryStore = {
       category: (muscleGroups.includes('cardio') ? 'cardio' : 'strength') as ExerciseLibraryEntry['category'],
     }))
     exerciseLibraryStore.save(entries)
-    if (supabase) {
-      supabase.from('exercises').upsert(
-        entries.map(e => ({ id: e.id, name: e.name, muscle_groups: e.muscleGroups, category: e.category }))
-      ).then(({ error }) => { if (error) console.warn('Supabase exercises seed:', error.message) })
-    }
+    // not uploaded here: the first pull adds only the names the remote is missing
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('exercises').select('*').order('name')
-    if (error || !data || data.length === 0) return
-    const entries: ExerciseLibraryEntry[] = data.map(r => ({
-      id: r.id, name: r.name,
-      muscleGroups: r.muscle_groups ?? [],
-      category: r.category ?? 'strength',
-    }))
-    save(KEYS.exerciseLibrary, entries)
-  },
+  syncFromRemote: () => pullTable(libraryTable),
 }
 
 // ── Sync all on app start ─────────────────────────────────────────────────────
 export async function syncAllFromRemote() {
+  await flush()
   await Promise.all([
     foodStore.syncFromRemote(),
     exerciseStore.syncFromRemote(),
@@ -283,7 +320,9 @@ export async function syncAllFromRemote() {
     habitStore.syncFromRemote(),
     journalStore.syncFromRemote(),
     mealStore.syncFromRemote(),
+    splitCalendarStore.syncFromRemote(),
   ])
+  await flush() // rows found only on this device during a first pull
 }
 
 
@@ -323,13 +362,8 @@ export const habitStore = {
     const rest = habitStore.getLogs().filter(l => l.id !== id)
     const v = Math.max(0, value)
     save(KEYS.habitLogs, v > 0 ? [...rest, { id, habitId, date, value: v }] : rest)
-    if (v > 0) {
-      supabase?.from('habit_logs').upsert({ id, habit_id: habitId, date, value: v })
-        .then(({ error }) => { if (error) console.warn('Supabase habit_logs upsert:', error.message) })
-    } else {
-      supabase?.from('habit_logs').delete().eq('id', id)
-        .then(({ error }) => { if (error) console.warn('Supabase habit_logs delete:', error.message) })
-    }
+    if (v > 0) pushRows(habitTable.table, [habitTable.toRow({ id, habitId, date, value: v })])
+    else deleteRows(habitTable.table, [id])
   },
 
   isDone: (h: HabitDef, date: string): boolean => {
@@ -352,12 +386,7 @@ export const habitStore = {
     return n
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('habit_logs').select('*')
-    if (error || !data) return
-    save(KEYS.habitLogs, data.map(r => ({ id: r.id, habitId: r.habit_id, date: r.date, value: r.value } as HabitLog)))
-  },
+  syncFromRemote: () => pullTable(habitTable),
 }
 
 
@@ -458,34 +487,21 @@ export const workoutPlanStore = {
     workoutPlanStore.getAll().find(p => p.active) ?? null,
 
   add: (plan: WeeklyPlan) => {
-    const all = workoutPlanStore.getAll().map(p =>
-      plan.active ? { ...p, active: false } : p
-    )
-    workoutPlanStore.save([...all, plan])
-    if (plan.active) {
-      supabase?.from('workout_plans').update({ active: false }).neq('id', plan.id)
-        .then(({ error }) => { if (error) console.warn('Supabase plan deactivate:', error.message) })
-    }
-    supabase?.from('workout_plans').insert({
-      id: plan.id, name: plan.name, schedule: plan.schedule,
-      templates: plan.templates, floating: plan.floating, active: plan.active,
-    }).then(({ error }) => { if (error) console.warn('Supabase plan insert:', error.message) })
+    workoutPlanStore.save([...workoutPlanStore.getAll(), plan])
+    pushRows(planTable.table, [planTable.toRow(plan)])
+    if (plan.active) workoutPlanStore.setActive(plan.id)
   },
 
   setActive: (id: string) => {
-    workoutPlanStore.save(
-      workoutPlanStore.getAll().map(p => ({ ...p, active: p.id === id }))
-    )
-    supabase?.from('workout_plans').update({ active: false }).neq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase plan deactivate:', error.message) })
-    supabase?.from('workout_plans').update({ active: true }).eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase plan activate:', error.message) })
+    const before = workoutPlanStore.getAll()
+    const after = before.map(p => p.active === (p.id === id) ? p : { ...p, active: p.id === id })
+    workoutPlanStore.save(after)
+    pushRows(planTable.table, after.filter((p, i) => p !== before[i]).map(planTable.toRow))
   },
 
   remove: (id: string) => {
     workoutPlanStore.save(workoutPlanStore.getAll().filter(p => p.id !== id))
-    supabase?.from('workout_plans').delete().eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase plan delete:', error.message) })
+    deleteRows(planTable.table, [id])
   },
 
   getTemplateForDay: (dow: number): WorkoutTemplate | null => {
@@ -510,23 +526,26 @@ export const workoutPlanStore = {
   },
 
   syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('workout_plans').select('*')
-    if (error || !data) return
-    const plans: WeeklyPlan[] = data.map(r => ({
-      id: r.id, name: r.name, schedule: r.schedule,
-      templates: r.templates, floating: r.floating, active: r.active,
-      createdAt: r.created_at,
-    }))
-    save(KEYS.workoutPlans, plans)
+    const wasActive = workoutPlanStore.getActive()?.id
+    if (!await pullTable(planTable)) return false
+    // two devices may each have activated a plan: the one in use here wins
+    const active = workoutPlanStore.getAll().filter(p => p.active)
+    if (active.length > 1) workoutPlanStore.setActive((active.find(p => p.id === wasActive) ?? active[0]).id)
+    return true
   },
 }
 
-// ── Split calendar (local only) ───────────────────────────────────────────────
+// ── Split calendar ───────────────────────────────────────────────
 /** date (YYYY-MM-DD) -> WorkoutTemplate.id or 'rest' */
 export const splitCalendarStore = {
   get: () => load<Record<string, string>>(KEYS.splitCalendar, {}),
-  save: (calendar: Record<string, string>) => save(KEYS.splitCalendar, calendar),
+  save: (calendar: Record<string, string>) => {
+    const before = splitCalendarStore.get()
+    save(KEYS.splitCalendar, calendar)
+    pushRows(calendarTable.table, Object.entries(calendar).filter(([d, id]) => before[d] !== id).map(calendarRow), 'date')
+  },
+
+  syncFromRemote: () => pullTable(calendarTable),
 }
 
 // ── Body Measurements ─────────────────────────────────────────────────────────
@@ -536,22 +555,12 @@ export const bodyMeasurementStore = {
 
   add: (e: BodyMeasurement) => {
     bodyMeasurementStore.save([...bodyMeasurementStore.getAll(), e])
-    supabase?.from('body_measurements').insert({
-      id: e.id, date: e.date,
-      waist_cm: e.waistCm ?? null,
-      belly_cm: e.bellyCm ?? null,
-      chest_cm: e.chestCm ?? null,
-      left_arm_cm: e.leftArmCm ?? null,
-      right_arm_cm: e.rightArmCm ?? null,
-      hips_and_buttocks_cm: e.hipsAndButtocksCm ?? null,
-      notes: e.notes ?? null,
-    }).then(({ error }) => { if (error) console.warn('Supabase measurement insert:', error.message) })
+    pushRows(measurementTable.table, [measurementTable.toRow(e)])
   },
 
   remove: (id: string) => {
     bodyMeasurementStore.save(bodyMeasurementStore.getAll().filter(e => e.id !== id))
-    supabase?.from('body_measurements').delete().eq('id', id)
-      .then(({ error }) => { if (error) console.warn('Supabase measurement delete:', error.message) })
+    deleteRows(measurementTable.table, [id])
   },
 
   latest: (): BodyMeasurement | null => {
@@ -563,22 +572,7 @@ export const bodyMeasurementStore = {
     return all[0] ?? null
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('body_measurements').select('*').order('date')
-    if (error || !data) return
-    const entries: BodyMeasurement[] = data.map(r => ({
-      id: r.id, date: r.date,
-      waistCm: r.waist_cm ?? undefined,
-      bellyCm: r.belly_cm ?? undefined,
-      chestCm: r.chest_cm ?? undefined,
-      leftArmCm: r.left_arm_cm ?? undefined,
-      rightArmCm: r.right_arm_cm ?? undefined,
-      hipsAndButtocksCm: r.hips_and_buttocks_cm ?? undefined,
-      notes: r.notes ?? undefined,
-    }))
-    save(KEYS.bodyMeasurements, entries)
-  },
+  syncFromRemote: () => pullTable(measurementTable),
 }
 
 // ── Sleep ─────────────────────────────────────────────────────────────────────
@@ -591,20 +585,12 @@ export const sleepStore = {
   set: (entry: SleepEntry) => {
     const all = sleepStore.getAll().filter(e => e.date !== entry.date)
     sleepStore.save([...all, entry])
-    supabase?.from('sleep_entries').upsert({
-      id: entry.id, date: entry.date,
-      bedtime_iso: entry.bedtimeISO,
-      wake_iso: entry.wakeISO,
-      quality_score: entry.qualityScore ?? null,
-      notes: entry.notes ?? null,
-    }).then(({ error }) => { if (error) console.warn('Supabase sleep upsert:', error.message) })
+    pushRows(sleepTable.table, [sleepTable.toRow(entry)], 'date')
   },
 
   remove: (date: string) => {
-    const entry = sleepStore.forDate(date)
     sleepStore.save(sleepStore.getAll().filter(e => e.date !== date))
-    if (entry) supabase?.from('sleep_entries').delete().eq('id', entry.id)
-      .then(({ error }) => { if (error) console.warn('Supabase sleep delete:', error.message) })
+    deleteRows(sleepTable.table, [date], 'date')
   },
 
   avgDurationHours: (dates: string[]): number => {
@@ -616,19 +602,7 @@ export const sleepStore = {
     return Math.round((durations.reduce((s, d) => s + d, 0) / durations.length) * 10) / 10
   },
 
-  syncFromRemote: async () => {
-    if (!supabase) return
-    const { data, error } = await supabase.from('sleep_entries').select('*').order('date')
-    if (error || !data) return
-    const entries: SleepEntry[] = data.map(r => ({
-      id: r.id, date: r.date,
-      bedtimeISO: r.bedtime_iso,
-      wakeISO: r.wake_iso,
-      qualityScore: r.quality_score ?? undefined,
-      notes: r.notes ?? undefined,
-    }))
-    save(KEYS.sleep, entries)
-  },
+  syncFromRemote: () => pullTable(sleepTable),
 }
 
 // ── Day Scores / Rewards ──────────────────────────────────────────────────────

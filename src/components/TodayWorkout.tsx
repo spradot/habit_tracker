@@ -1,65 +1,37 @@
 import { useEffect, useState } from 'react'
 import { Check, Plus, Trash2 } from 'lucide-react'
 import { exerciseStore, workoutPlanStore, splitCalendarStore, refreshTodayScore } from '../storage'
-import { today, uid, localDateStr } from '../utils'
-import { parseRoutine } from '../parseRoutine'
-import type { ExerciseSet, WorkoutTemplate } from '../types'
+import { uid } from '../utils'
+import { SYNC_EVENT } from '../sync'
+import {
+  isStarted, isTimed, loadDay, makeItem, planTemplates, saveDay, withRoutine, withTemplate,
+  type GymDay, type GymItem,
+} from '../gymDay'
+import type { ExerciseSet } from '../types'
 import Card from './Card'
 
-interface Item {
-  key: string
-  name: string
-  target: string
-  sets: ExerciseSet[]
-  savedId?: string
-}
-
-const isTimed = (name: string) => /plancha|plank/i.test(name)
-const started = (item: Item) => !!item.savedId || item.sets.some(s => s.reps || s.durationSec)
-
-function lastSets(name: string): ExerciseSet[] {
-  return exerciseStore.getAll().filter(e => e.name === name).sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.sets ?? []
-}
-
-function makeItem(name: string, sets: number, reps: number): Item {
-  const previous = lastSets(name)
-  return {
-    key: uid(), name, target: `${sets} × ${reps}${isTimed(name) ? ' s' : ''}`,
-    sets: Array.from({ length: sets }, (_, i) => ({
-      reps: 0, weight: previous[i]?.weight ?? previous.at(-1)?.weight ?? 0, unit: previous[0]?.unit ?? 'kg',
-    })),
-  }
-}
-
-const fromTemplate = (t: WorkoutTemplate | undefined): Item[] =>
-  t?.exercises.map(e => makeItem(e.name, e.targetSets, e.targetReps)) ?? []
-
-export default function TodayWorkout({ onSaved }: { onSaved: () => void }) {
-  const date = today()
-  const storageKey = `ht_today_${date}`
-  const plan = workoutPlanStore.getActive()
-  const templates = plan?.templates.filter(t => !t.isRest) ?? []
-  const scheduled = splitCalendarStore.get()[date] ?? plan?.schedule[new Date().getDay()] ?? 'rest'
-
-  const [state, setState] = useState<{ templateId: string; items: Item[] }>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
-      if (stored) return stored
-    } catch { /* fall through to a fresh day */ }
-    return { templateId: scheduled, items: fromTemplate(templates.find(t => t.id === scheduled)) }
-  })
-  useEffect(() => { localStorage.setItem(storageKey, JSON.stringify(state)) }, [storageKey, state])
+/** Render with key={date} so a new day starts from its own state. */
+export default function TodayWorkout({ date, onSaved }: { date: string; onSaved: () => void }) {
+  const [state, setState] = useState<GymDay>(() => loadDay(date))
+  useEffect(() => { saveDay(date, state) }, [date, state])
+  useEffect(() => {
+    const reload = () => setState(loadDay(date))
+    window.addEventListener(SYNC_EVENT, reload)
+    return () => window.removeEventListener(SYNC_EVENT, reload)
+  }, [date])
 
   const [pasting, setPasting] = useState(false)
   const [text, setText] = useState('')
+  const [pasteError, setPasteError] = useState(false)
 
-  if (!plan) return null
+  if (!workoutPlanStore.getActive()) return null
 
+  const templates = planTemplates()
   const loggedToday = exerciseStore.forDate(date)
-  const setItems = (fn: (items: Item[]) => Item[]) => setState(s => ({ ...s, items: fn(s.items) }))
-  const patchItem = (key: string, patch: Partial<Item>) =>
+  const setItems = (fn: (items: GymItem[]) => GymItem[]) => setState(s => ({ ...s, items: fn(s.items) }))
+  const patchItem = (key: string, patch: Partial<GymItem>) =>
     setItems(items => items.map(it => it.key === key ? { ...it, ...patch } : it))
-  const patchSet = (item: Item, i: number, patch: Partial<ExerciseSet>) =>
+  const patchSet = (item: GymItem, i: number, patch: Partial<ExerciseSet>) =>
     patchItem(item.key, { sets: item.sets.map((s, j) => j === i ? { ...s, ...patch } : s) })
 
   // Swap today's split: keep what was started, and hand today's split to the next day that had the new one.
@@ -70,14 +42,10 @@ export default function TodayWorkout({ onSaved }: { onSaved: () => void }) {
     if (other && current !== 'rest') calendar[other] = current
     calendar[date] = templateId
     splitCalendarStore.save(calendar)
-    setState(s => ({
-      templateId,
-      items: [...s.items.filter(started), ...fromTemplate(templates.find(t => t.id === templateId))
-        .filter(n => !s.items.some(it => started(it) && it.name === n.name))],
-    }))
+    setState(s => withTemplate(s, templateId))
   }
 
-  const saveItem = (item: Item) => {
+  const saveItem = (item: GymItem) => {
     const sets = item.sets.filter(s => s.reps || s.durationSec)
     if (!sets.length) return
     const prevPR = exerciseStore.getPR(item.name)
@@ -92,15 +60,10 @@ export default function TodayWorkout({ onSaved }: { onSaved: () => void }) {
   }
 
   const importText = () => {
-    const parsed = parseRoutine(text)
-    if (!parsed.length) return
-    setItems(items => {
-      const names = new Set(parsed.map(p => p.name.toLowerCase()))
-      return [
-        ...items.filter(it => started(it) && !names.has(it.name.toLowerCase())),
-        ...parsed.map(p => ({ key: uid(), name: p.name, target: p.target, sets: p.sets })),
-      ]
-    })
+    const next = withRoutine(state, text, 'replace')
+    setPasteError(!next)
+    if (!next) return
+    setState(next)
     setText('')
     setPasting(false)
   }
@@ -127,7 +90,7 @@ export default function TodayWorkout({ onSaved }: { onSaved: () => void }) {
       </Card>
 
       {state.items.map(item => {
-        const saved = loggedToday.some(e => e.id === item.savedId)
+        const saved = loggedToday.some(e => e.id === item.savedId || (!isStarted(item) && e.name === item.name))
         const timed = isTimed(item.name)
         return (
           <Card key={item.key} className={`space-y-2 ${saved ? 'border border-emerald-500/40' : ''}`}>
@@ -193,7 +156,7 @@ export default function TodayWorkout({ onSaved }: { onSaved: () => void }) {
                 <div className="flex items-center gap-3">
                   <button onClick={() => patchItem(item.key, { sets: [...item.sets, { ...item.sets.at(-1)!, reps: 0, rir: undefined, drops: undefined }] })}
                     className="text-xs text-emerald-400">+ Serie</button>
-                  <button onClick={() => saveItem(item)} disabled={!started(item)}
+                  <button onClick={() => saveItem(item)} disabled={!isStarted(item)}
                     className="ml-auto bg-emerald-600 rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-40">Guardar ejercicio</button>
                 </div>
               </>
@@ -216,6 +179,7 @@ export default function TodayWorkout({ onSaved }: { onSaved: () => void }) {
           <textarea aria-label="Rutina de Claude" rows={5} value={text} onChange={e => setText(e.target.value)}
             placeholder={'Press mancuerna 4x10 @16\nCurl barra Z: 12x20 RIR2, 10x20 RIR1'}
             className="w-full bg-slate-700 rounded-lg p-2 text-sm outline-none" />
+          {pasteError && <p className="text-xs text-rose-400">No reconocí ningún ejercicio. Usa una línea por ejercicio, como en el ejemplo.</p>}
           <button onClick={importText} className="w-full bg-emerald-600 rounded-lg py-2 text-sm">Cargar en hoy</button>
         </Card>
       )}

@@ -41,10 +41,13 @@ const TEMPLATES: WorkoutTemplate[] = [
 ]
 
 const PLAN_ID = 'weekend-split'
+const INSTALLED_KEY = 'ht_weekend_split_installed'
 const SCHEDULE: Record<number, string> = { 6: 'sat', 0: 'sun', 2: 'circuit', 4: 'circuit' }
 
 /** Loads the weekend split once, makes it active and fills the next 8 weeks of the agenda. */
 export function installWeekendSplit() {
+  if (localStorage.getItem(INSTALLED_KEY)) return // also respects removing the plan later
+  localStorage.setItem(INSTALLED_KEY, '1')
   if (workoutPlanStore.getAll().some(p => p.id === PLAN_ID)) return
   workoutPlanStore.add({
     id: PLAN_ID, name: 'Fin de semana + circuito', schedule: SCHEDULE, templates: TEMPLATES,
@@ -62,7 +65,9 @@ export function installWeekendSplit() {
     const d = new Date()
     d.setHours(12, 0, 0, 0)
     d.setDate(d.getDate() + i)
-    calendar[localDateStr(d)] = SCHEDULE[d.getDay()] ?? 'rest'
+    const date = localDateStr(d)
+    // keep days already planned with this split; replace those of an older plan
+    if (!TEMPLATES.some(t => t.id === calendar[date])) calendar[date] = SCHEDULE[d.getDay()] ?? 'rest'
   }
   splitCalendarStore.save(calendar)
 }

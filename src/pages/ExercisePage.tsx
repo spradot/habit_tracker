@@ -9,6 +9,7 @@ import Card from '../components/Card'
 import TodayWorkout from '../components/TodayWorkout'
 import SplitCalendar from '../components/SplitCalendar'
 import { shareSession } from '../shareSession'
+import { SYNC_EVENT } from '../sync'
 
 const CATEGORIES = ['strength', 'cardio', 'mobility'] as const
 const PRESETS = ['Bench Press', 'Squat', 'Deadlift', 'OHP', 'Pull-up', 'Lat Pulldown', 'Row Machine', 'Overhead Press', 'Lateral Raise', 'Hammer Curl', 'Tricep Pushdown', 'Plank', 'Treadmill', 'Cycling']
@@ -109,6 +110,10 @@ export default function ExercisePage() {
 
   const reload = useCallback(() => setEntries(exerciseStore.forDate(date)), [date])
   useEffect(() => { reload() }, [reload])
+  useEffect(() => {
+    window.addEventListener(SYNC_EVENT, reload)
+    return () => window.removeEventListener(SYNC_EVENT, reload)
+  }, [reload])
   useEffect(() => { loadAllNames() }, [loadAllNames])
   useEffect(() => { if (view === 'library') reloadLibrary() }, [view, reloadLibrary])
 
@@ -348,7 +353,7 @@ export default function ExercisePage() {
             </Card>
           )}
 
-          {date === today() && <TodayWorkout onSaved={() => { reload(); loadAllNames() }} />}
+          {date === today() && <TodayWorkout key={date} date={date} onSaved={() => { reload(); loadAllNames() }} />}
 
           <button onClick={() => setShowForm(v => !v)} className="w-full bg-emerald-600 rounded-2xl py-3 flex items-center justify-center gap-2 text-sm font-medium">
             <Plus size={18} /> Log Exercise

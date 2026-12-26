@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react'
 import { LayoutDashboard, Utensils, Dumbbell, Scale, Footprints, Settings, Activity, ListChecks } from 'lucide-react'
-import { syncAllFromRemote, backfillScores, exerciseLibraryStore } from './storage'
+import { syncAllFromRemote, backfillScores, exerciseLibraryStore, exerciseStore, splitCalendarStore } from './storage'
+import { supabase } from './supabase'
+import { flush, syncErrors } from './sync'
+import { pullGymCommands, uploadToday, notifySynced } from './gymDay'
 import { installWeekendSplit } from './weekendSplit'
 import HabitsPage from './pages/HabitsPage'
 import Dashboard from './pages/Dashboard'
@@ -28,12 +31,41 @@ export default function App() {
 
   useEffect(() => {
     exerciseLibraryStore.seedIfEmpty()
-    backfillScores()
-    syncAllFromRemote().then(() => {
-      installWeekendSplit()
-      exerciseLibraryStore.seedIfEmpty()
+    if (!supabase) {
       backfillScores()
-    })
+      return
+    }
+    let running = false
+    const sync = async (full: boolean) => {
+      if (running) return
+      running = true
+      try {
+        if (full) {
+          await syncAllFromRemote()
+          if (!syncErrors.workout_plans) installWeekendSplit()
+          backfillScores()
+          uploadToday()
+        } else {
+          await flush()
+          await Promise.all([exerciseStore.syncFromRemote(), splitCalendarStore.syncFromRemote()])
+        }
+        await pullGymCommands()
+      } finally {
+        running = false
+        notifySynced()
+      }
+    }
+    void sync(true)
+    // pick up what Claude changed while the app was open or in the background
+    const refresh = () => { if (document.visibilityState === 'visible') void sync(false) }
+    const timer = setInterval(refresh, 60_000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+    }
   }, [])
 
   const wide = tab === 'habits'

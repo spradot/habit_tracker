@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import { exerciseStore, workoutPlanStore, splitCalendarStore } from '../storage'
 import { DEFAULT_PLAN_TEMPLATES } from '../exerciseData'
 import { today, uid, localDateStr } from '../utils'
+import { SYNC_EVENT } from '../sync'
 import Card from './Card'
 
 const DAYS_AHEAD = 14
@@ -20,6 +21,11 @@ function upcomingDays(): Date[] {
 export default function SplitCalendar() {
   const [plan, setPlan] = useState(() => workoutPlanStore.getActive())
   const [calendar, setCalendar] = useState(() => splitCalendarStore.get())
+  useEffect(() => {
+    const reload = () => { setPlan(workoutPlanStore.getActive()); setCalendar(splitCalendarStore.get()) }
+    window.addEventListener(SYNC_EVENT, reload)
+    return () => window.removeEventListener(SYNC_EVENT, reload)
+  }, [])
   const [gymDays, setGymDays] = useState<number[]>([1, 2, 4, 5])
 
   if (!plan) {
