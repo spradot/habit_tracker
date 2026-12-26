@@ -23,7 +23,7 @@ const NAV_TABS: { id: Tab; label: string; Icon: typeof LayoutDashboard }[] = [
 ]
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('habits')
+  const [tab, setTab] = useState<Tab>('exercise')
 
   useEffect(() => {
     exerciseLibraryStore.seedIfEmpty()

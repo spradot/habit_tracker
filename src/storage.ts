@@ -23,6 +23,7 @@ const KEYS = {
   habitLogs: 'ht_habit_logs',
   journal: 'ht_journal',
   mealPrep: 'ht_meal_prep',
+  splitCalendar: 'ht_split_calendar',
 }
 
 function load<T>(key: string, fallback: T): T {
@@ -519,6 +520,13 @@ export const workoutPlanStore = {
     }))
     save(KEYS.workoutPlans, plans)
   },
+}
+
+// ── Split calendar (local only) ───────────────────────────────────────────────
+/** date (YYYY-MM-DD) -> WorkoutTemplate.id or 'rest' */
+export const splitCalendarStore = {
+  get: () => load<Record<string, string>>(KEYS.splitCalendar, {}),
+  save: (calendar: Record<string, string>) => save(KEYS.splitCalendar, calendar),
 }
 
 // ── Body Measurements ─────────────────────────────────────────────────────────
