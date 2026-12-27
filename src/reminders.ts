@@ -14,6 +14,8 @@ export interface Reminder {
 
 const REMINDERS_KEY = 'ht_reminders'
 const ACK_KEY = 'ht_reminder_ack'
+const SNOOZE_KEY = 'ht_reminder_snooze'
+export const SNOOZE_HOURS = 2 // long enough not to interrupt a gym session
 const NOTIF_BASE_ID = 1000
 
 export const DEFAULT_REMINDERS: Reminder[] = [
@@ -31,6 +33,11 @@ export const reminderStore = {
     } catch { return DEFAULT_REMINDERS }
   },
   save(list: Reminder[]) { localStorage.setItem(REMINDERS_KEY, JSON.stringify(list)) },
+
+  /** "Más tarde": hides every reminder for a while; nothing is marked as done. */
+  snooze() { localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_HOURS * 3_600_000)) },
+  clearSnooze() { localStorage.removeItem(SNOOZE_KEY) },
+  isSnoozed: () => Date.now() < Number(localStorage.getItem(SNOOZE_KEY) ?? 0),
 
   /** Reminders already handled today (overlay shown and completed). */
   acked(date: string): string[] {
@@ -109,6 +116,7 @@ export function pickFrog(items: PendingItem[]): string | null {
 
 /** Reminders whose time already passed today and haven't been handled yet. */
 export function dueReminders(now = new Date()): Reminder[] {
+  if (reminderStore.isSnoozed()) return []
   const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
   const acked = reminderStore.acked(today())
   return reminderStore.get().filter(r => r.enabled && r.time <= hhmm && !acked.includes(r.id))

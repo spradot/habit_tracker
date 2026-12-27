@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, Target } from 'lucide-react'
 import { today } from '../utils'
 import HabitTimer from './HabitTimer'
-import { dueReminders, itemsFor, pickFrog, reminderStore, onNotificationTapped, type PendingItem, type Reminder } from '../reminders'
+import { dueReminders, itemsFor, pickFrog, reminderStore, onNotificationTapped, SNOOZE_HOURS, type PendingItem, type Reminder } from '../reminders'
 
 interface Active { reminders: Reminder[]; items: PendingItem[]; frog: string | null }
 
-/** Full-screen, non-dismissable checklist shown when a reminder time has passed and things are pending. */
+/** Full-screen checklist that can only be completed or postponed, shown when a reminder time has passed and things are pending. */
 export default function ReminderOverlay({ onClose }: { onClose: () => void }) {
   const [active, setActive] = useState<Active | null>(null)
   const [, setTick] = useState(0)
@@ -26,7 +26,7 @@ export default function ReminderOverlay({ onClose }: { onClose: () => void }) {
     const timer = setInterval(check, 20_000)
     const onVisible = () => { if (document.visibilityState === 'visible') check() }
     document.addEventListener('visibilitychange', onVisible)
-    const offTap = onNotificationTapped(check)
+    const offTap = onNotificationTapped(() => { reminderStore.clearSnooze(); check() })
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); offTap() }
   }, [check])
 
@@ -38,6 +38,12 @@ export default function ReminderOverlay({ onClose }: { onClose: () => void }) {
 
   const finish = () => {
     reminderStore.ack(today(), active.reminders.map(r => r.id))
+    setActive(null)
+    onClose()
+  }
+
+  const postpone = () => {
+    reminderStore.snooze()
     setActive(null)
     onClose()
   }
@@ -85,6 +91,11 @@ export default function ReminderOverlay({ onClose }: { onClose: () => void }) {
           className="mt-6 h-12 rounded-xl bg-emerald-600 enabled:hover:bg-emerald-500 text-white font-semibold disabled:opacity-30 disabled:cursor-not-allowed">
           {finished ? 'Continuar' : `Faltan ${left} para continuar`}
         </button>
+        {!finished && (
+          <button onClick={postpone} className="mt-2 h-12 rounded-xl text-sm text-slate-300 hover:bg-slate-800">
+            Más tarde (en {SNOOZE_HOURS} h)
+          </button>
+        )}
       </div>
     </div>
   )
