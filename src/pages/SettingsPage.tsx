@@ -6,6 +6,7 @@ import { isNativeAndroid, syncHealthConnect } from '../healthConnect'
 import { ACTIVITY_LABELS } from '../tdee'
 import type { Settings, PersonalStats } from '../types'
 import Card from '../components/Card'
+import RemindersCard from '../components/RemindersCard'
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings>(settingsStore.get())
@@ -166,6 +167,8 @@ export default function SettingsPage() {
           ))}
         </div>
       </Card>
+
+      <RemindersCard />
 
       {/* Notifications */}
       <Card>

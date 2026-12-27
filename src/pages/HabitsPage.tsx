@@ -9,6 +9,8 @@ import type { HabitDef } from '../types'
 import Card from '../components/Card'
 import JournalCard from '../components/JournalCard'
 import MealPlanner from '../components/MealPlanner'
+import HabitTimer from '../components/HabitTimer'
+import MorningRoutine, { MorningSummaryCard } from './MorningRoutine'
 
 const HABIT_ICONS: Record<string, LucideIcon> = {
   dumbbell: Dumbbell, chef: ChefHat, music: Music, notebook: NotebookPen, activity: Activity,
@@ -33,7 +35,7 @@ function longDate(date: string): string {
 
 export default function HabitsPage() {
   const [date, setDate] = useState(today())
-  const [view, setView] = useState<'today' | 'plan'>('today')
+  const [view, setView] = useState<'today' | 'plan' | 'morning'>('today')
   const [, setTick] = useState(0)
   const refresh = () => setTick(t => t + 1)
 
@@ -80,7 +82,7 @@ export default function HabitsPage() {
       </header>
 
       <div className="flex gap-1 p-1 rounded-xl bg-slate-800 w-fit">
-        {([['today', 'Checklist'], ['plan', 'Almuerzos y compras']] as const).map(([id, label]) => (
+        {([['today', 'Checklist'], ['morning', 'Mañana'], ['plan','Almuerzos y compras']] as const).map(([id, label]) => (
           <button key={id} onClick={() => setView(id)}
             className={`h-9 px-4 rounded-lg text-sm transition-colors ${view === id ? 'bg-slate-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}>
             {label}
@@ -89,6 +91,7 @@ export default function HabitsPage() {
       </div>
 
       {view === 'plan' && <MealPlanner onChange={refresh} />}
+      {view === 'morning' && <MorningRoutine key={date} date={date} onChange={refresh} />}
 
       {view === 'today' && banners.map(b => (
         <button key={b.text} onClick={() => setView('plan')}
@@ -101,6 +104,7 @@ export default function HabitsPage() {
 
       <div className={`grid gap-4 lg:grid-cols-[1fr_20rem] items-start ${view === 'today' ? '' : 'hidden'}`}>
         <section className="space-y-3">
+          <MorningSummaryCard date={date} onOpen={() => setView('morning')} />
           <Card>
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm text-slate-300">{doneCount} de {habits.length} completados</span>
@@ -114,7 +118,7 @@ export default function HabitsPage() {
           {habits.map(h => h.auto === 'journal'
             ? <JournalCard key={`${h.id}-${date}`} date={date} onChange={refresh} />
             : <HabitCard key={h.id} habit={h} date={date} onSet={v => set(h, v)}
-                note={h.id === 'lunch_prep' ? lunchNote(date) : undefined} onPlan={() => setView('plan')} />
+                note={h.id === 'lunch_prep' ? lunchNote(date) : undefined} onPlan={() => setView('plan')} refresh={refresh} />
           )}
         </section>
 
@@ -163,8 +167,8 @@ function lunchNote(date: string): string {
   return next ? `Mañana: ${next}` : 'Mañana: sin planificar'
 }
 
-function HabitCard({ habit: h, date, onSet, note, onPlan }: {
-  habit: HabitDef; date: string; onSet: (v: number) => void; note?: string; onPlan: () => void
+function HabitCard({ habit: h, date, onSet, note, onPlan, refresh }: {
+  habit: HabitDef; date: string; onSet: (v: number) => void; note?: string; onPlan: () => void; refresh: () => void
 }) {
   const Icon = HABIT_ICONS[h.icon] ?? Check
   const done = habitStore.isDone(h, date)
@@ -228,12 +232,15 @@ function HabitCard({ habit: h, date, onSet, note, onPlan }: {
                 <Step onClick={() => onSet(value + 1)} aria="Sumar uno"><Plus size={16} /></Step>
                 {!done && <Step primary onClick={() => onSet(h.target)}>Completar {h.target}</Step>}
               </>
+            ) : date === today() ? (
+              <HabitTimer habit={h} date={date} onChange={refresh} />
             ) : (
               <>
                 <Step onClick={() => onSet(value - 5)} aria="Restar 5 minutos"><Minus size={16} /></Step>
                 <Step onClick={() => onSet(value + 5)}>+5</Step>
                 <Step onClick={() => onSet(value + 10)}>+10</Step>
                 {!done && <Step primary onClick={() => onSet(h.target)}>Completar {h.target} min</Step>}
+                {value > 0 && <Step onClick={() => onSet(0)}>Poner en 0</Step>}
               </>
             )}
           </div>

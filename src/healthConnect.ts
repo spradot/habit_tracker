@@ -1,7 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Health } from '@capgo/capacitor-health'
-import { foodStore, stepsStore, weightStore } from './storage'
-import { supabase } from './supabase'
+import { foodStore, stepsStore, weightStore, foodRow, weightRow } from './storage'
+import { pushRows, pushDeletes } from './sync'
 import type { FoodEntry, WeightEntry } from './types'
 
 // Health Connect only exists inside the native Android app (Capacitor build).
@@ -85,18 +85,8 @@ function syncMeals(meals: HcMeal[], from: string) {
     ...rows,
   ])
 
-  if (supabase) {
-    if (staleIds.size) {
-      supabase.from('food_entries').delete().in('id', [...staleIds])
-        .then(({ error }) => { if (error) console.warn('Supabase food delete:', error.message) })
-    }
-    if (rows.length) {
-      supabase.from('food_entries').upsert(rows.map(r => ({
-        id: r.id, date: r.date, time: r.time, name: r.name, calories: r.calories,
-        protein: r.protein, carbs: r.carbs, fat: r.fat, serving_size: r.servingSize, barcode: null,
-      }))).then(({ error }) => { if (error) console.warn('Supabase food upsert:', error.message) })
-    }
-  }
+  pushDeletes('food_entries', [...staleIds])
+  pushRows('food_entries', rows.map(foodRow))
   return rows.length
 }
 
@@ -122,9 +112,7 @@ async function syncWeights(start: Date, end: Date) {
   if (!rows.length) return 0
   const ids = new Set(rows.map(r => r.id))
   weightStore.save([...weightStore.getAll().filter(e => !ids.has(e.id)), ...rows])
-  supabase?.from('weight_entries').upsert(rows.map(r => ({
-    id: r.id, date: r.date, time: r.time, weight: r.weight, notes: null,
-  }))).then(({ error }) => { if (error) console.warn('Supabase weight upsert:', error.message) })
+  pushRows('weight_entries', rows.map(weightRow))
   return rows.length
 }
 

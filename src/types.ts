@@ -176,6 +176,7 @@ export interface HabitDef {
   icon: string                 // key into HABIT_ICONS (HabitsPage)
   kind: HabitKind
   target: number               // check = 1, count = reps, minutes = min
+  minTarget?: number           // "minimum version" that still keeps the streak alive (minutes habits)
   unit?: string
   auto?: 'exercise' | 'journal' // done automatically (workout logged / journal written that day)
   weeklyTarget?: [number, number] // [min, max] strength sessions per week (gym only)
@@ -203,6 +204,18 @@ export interface ShoppingItem {
   id: string
   text: string
   checked: boolean
+}
+
+export interface MorningStep {
+  id: string
+  name: string
+  auto?: 'weight' | 'habit'    // weight: done when a weight is logged; habit: done when habit `habitId` is done
+  habitId?: string
+}
+
+export interface MorningLog {
+  date: string
+  done: string[]               // ids of completed steps
 }
 
 export interface MealPrep {

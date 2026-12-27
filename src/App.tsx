@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { LayoutDashboard, Utensils, Dumbbell, Scale, Footprints, Settings, Activity, ListChecks } from 'lucide-react'
 import { syncAllFromRemote, backfillScores, exerciseLibraryStore } from './storage'
+import { scheduleReminders } from './reminders'
+import ReminderOverlay from './components/ReminderOverlay'
 import HabitsPage from './pages/HabitsPage'
 import Dashboard from './pages/Dashboard'
 import CaloriesPage from './pages/CaloriesPage'
@@ -24,8 +26,10 @@ const NAV_TABS: { id: Tab; label: string; Icon: typeof LayoutDashboard }[] = [
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('habits')
+  const [rev, setRev] = useState(0) // bumped when the reminder overlay changes data, to refresh the pages
 
   useEffect(() => {
+    scheduleReminders().catch(console.warn)
     exerciseLibraryStore.seedIfEmpty()
     backfillScores()
     syncAllFromRemote().then(() => {
@@ -64,7 +68,7 @@ export default function App() {
       </aside>
 
       <main className="flex-1 overflow-y-auto pb-20 md:pb-8">
-        <div className={`mx-auto w-full ${wide ? 'max-w-5xl' : 'max-w-lg md:max-w-2xl'}`}>
+        <div key={rev} className={`mx-auto w-full ${wide ? 'max-w-5xl' : 'max-w-lg md:max-w-2xl'}`}>
           {tab === 'habits'    && <HabitsPage />}
           {tab === 'dashboard' && <Dashboard onNavigate={setTab} />}
           {tab === 'calories'  && <CaloriesPage />}
@@ -75,6 +79,8 @@ export default function App() {
           {tab === 'settings'  && <SettingsPage />}
         </div>
       </main>
+
+      <ReminderOverlay onClose={() => setRev(r => r + 1)} />
 
       {/* Mobile bottom nav */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-700 flex z-50">
