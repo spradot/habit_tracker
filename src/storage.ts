@@ -1,12 +1,12 @@
 import type {
-  FoodEntry, ExerciseEntry, WeightEntry, StepsEntry, Settings, FoodCacheEntry,
+  FoodEntry, ExerciseEntry, ExerciseSet, WeightEntry, StepsEntry, Settings, FoodCacheEntry,
   WeeklyPlan, WorkoutTemplate, BodyMeasurement, SleepEntry, DayScore, Badge, BadgeId, RewardState,
   ExerciseLibraryEntry, HabitDef, HabitLog, JournalEntry, MealPrep, MorningStep, MorningLog,
 } from './types'
 import { today, last7Days, uid, localDateStr } from './utils'
 import { getMuscleGroups, EXERCISE_MUSCLE_MAP } from './exerciseData'
 import { supabase } from './supabase'
-import { pushRows, pushDeletes, pullMerged, fetchAll } from './sync'
+import { pullTable, pushRows, deleteRows, fetchAll, flush, type Row, type SyncTable } from './sync'
 
 const KEYS = {
   food: 'ht_food',
@@ -24,6 +24,7 @@ const KEYS = {
   habitLogs: 'ht_habit_logs',
   journal: 'ht_journal',
   mealPrep: 'ht_meal_prep',
+  splitCalendar: 'ht_split_calendar',
   morningSteps: 'ht_morning_steps',
   morningLogs: 'ht_morning_logs',
   morningPianoMigrated: 'ht_morning_piano_v1',
@@ -42,54 +43,142 @@ function save<T>(key: string, value: T) {
   localStorage.setItem(key, JSON.stringify(value))
 }
 
-const byDateTime = (a: { date: string; time?: string }, b: { date: string; time?: string }) =>
-  (a.date + (a.time ?? '')).localeCompare(b.date + (b.time ?? ''))
+// ── Synced tables: how each local list maps to its Supabase table ─────────────
+const opt = <T>(v: unknown) => (v ?? undefined) as T | undefined
 
-// ── Food ─────────────────────────────────────────────────────────────────────
-export const foodRow = (e: FoodEntry) => ({
-  id: e.id, date: e.date, time: e.time, name: e.name, calories: e.calories,
-  protein: e.protein, carbs: e.carbs, fat: e.fat,
-  serving_size: e.servingSize, barcode: e.barcode ?? null,
+function table<T>(key: string, t: Omit<SyncTable<T>, 'getLocal' | 'saveLocal'>): SyncTable<T> {
+  return { ...t, getLocal: () => load<T[]>(key, []), saveLocal: items => save(key, items) }
+}
+
+const foodTable = table<FoodEntry>(KEYS.food, {
+  table: 'food_entries',
+  toRow: e => ({
+    id: e.id, date: e.date, time: e.time, name: e.name, calories: e.calories,
+    protein: e.protein, carbs: e.carbs, fat: e.fat, serving_size: e.servingSize, barcode: e.barcode ?? null,
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, time: r.time, name: r.name, calories: r.calories,
+    protein: r.protein, carbs: r.carbs, fat: r.fat, servingSize: r.serving_size, barcode: opt(r.barcode),
+  }) as FoodEntry,
 })
 
+const exerciseTable = table<ExerciseEntry>(KEYS.exercise, {
+  table: 'exercise_entries',
+  toRow: e => ({
+    id: e.id, date: e.date, name: e.name, category: e.category, sets: e.sets,
+    duration_min: e.durationMin ?? null, notes: e.notes ?? null, pr: e.pr ?? false,
+    muscle_groups: exerciseLibraryStore.findByName(e.name)?.muscleGroups ?? getMuscleGroups(e.name),
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, name: r.name, category: r.category,
+    sets: ((r.sets ?? []) as Partial<ExerciseSet>[]).map(x => ({ ...x, reps: x.reps ?? 0, weight: x.weight ?? 0, unit: x.unit ?? 'kg' })),
+    durationMin: opt(r.duration_min), notes: opt(r.notes), pr: r.pr ?? false,
+  }) as ExerciseEntry,
+})
+
+const weightTable = table<WeightEntry>(KEYS.weight, {
+  table: 'weight_entries',
+  toRow: e => ({ id: e.id, date: e.date, time: e.time, weight: e.weight, notes: e.notes ?? null }),
+  fromRow: r => ({ id: r.id, date: r.date, time: r.time, weight: r.weight, notes: opt(r.notes) }) as WeightEntry,
+})
+
+const stepsTable = table<StepsEntry>(KEYS.steps, {
+  table: 'steps_entries', keyColumn: 'date',
+  toRow: e => ({ id: e.id, date: e.date, steps: e.steps, source: e.source ?? 'manual' }),
+  fromRow: r => ({ id: r.id, date: r.date, steps: r.steps, source: r.source }) as StepsEntry,
+})
+
+const libraryTable = table<ExerciseLibraryEntry>(KEYS.exerciseLibrary, {
+  table: 'exercises', matchColumn: 'name',
+  toRow: e => ({ id: e.id, name: e.name, muscle_groups: e.muscleGroups, category: e.category }),
+  fromRow: r => ({
+    id: r.id, name: r.name, muscleGroups: r.muscle_groups ?? [], category: r.category ?? 'strength',
+  }) as ExerciseLibraryEntry,
+})
+
+const habitTable = table<HabitLog>(KEYS.habitLogs, {
+  table: 'habit_logs',
+  toRow: l => ({ id: l.id, habit_id: l.habitId, date: l.date, value: l.value }),
+  fromRow: r => ({ id: r.id, habitId: r.habit_id, date: r.date, value: r.value }) as HabitLog,
+})
+
+const planTable = table<WeeklyPlan>(KEYS.workoutPlans, {
+  table: 'workout_plans',
+  toRow: p => ({
+    id: p.id, name: p.name, schedule: p.schedule, templates: p.templates, floating: p.floating, active: p.active,
+  }),
+  fromRow: r => ({
+    id: r.id, name: r.name, schedule: r.schedule, templates: r.templates,
+    floating: r.floating, active: r.active, createdAt: r.created_at ?? '',
+  }) as WeeklyPlan,
+})
+
+const measurementTable = table<BodyMeasurement>(KEYS.bodyMeasurements, {
+  table: 'body_measurements',
+  toRow: e => ({
+    id: e.id, date: e.date, waist_cm: e.waistCm ?? null, belly_cm: e.bellyCm ?? null,
+    chest_cm: e.chestCm ?? null, left_arm_cm: e.leftArmCm ?? null, right_arm_cm: e.rightArmCm ?? null,
+    hips_and_buttocks_cm: e.hipsAndButtocksCm ?? null, notes: e.notes ?? null,
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, waistCm: opt(r.waist_cm), bellyCm: opt(r.belly_cm), chestCm: opt(r.chest_cm),
+    leftArmCm: opt(r.left_arm_cm), rightArmCm: opt(r.right_arm_cm),
+    hipsAndButtocksCm: opt(r.hips_and_buttocks_cm), notes: opt(r.notes),
+  }) as BodyMeasurement,
+})
+
+const sleepTable = table<SleepEntry>(KEYS.sleep, {
+  table: 'sleep_entries', keyColumn: 'date',
+  toRow: e => ({
+    id: e.id, date: e.date, bedtime_iso: e.bedtimeISO, wake_iso: e.wakeISO,
+    quality_score: e.qualityScore ?? null, notes: e.notes ?? null,
+  }),
+  fromRow: r => ({
+    id: r.id, date: r.date, bedtimeISO: r.bedtime_iso, wakeISO: r.wake_iso,
+    qualityScore: opt(r.quality_score), notes: opt(r.notes),
+  }) as SleepEntry,
+})
+
+const calendarRow = ([date, templateId]: [string, string]): Row => ({ date, template_id: templateId })
+const calendarTable: SyncTable<[string, string]> = {
+  table: 'split_calendar', keyColumn: 'date',
+  getLocal: () => Object.entries(load<Record<string, string>>(KEYS.splitCalendar, {})),
+  saveLocal: items => save(KEYS.splitCalendar, Object.fromEntries(items)),
+  toRow: calendarRow,
+  fromRow: r => [r.date as string, r.template_id as string],
+}
+
+// ── Food ─────────────────────────────────────────────────────────────────────
 export const foodStore = {
   getAll: () => load<FoodEntry[]>(KEYS.food, []),
   save: (entries: FoodEntry[]) => save(KEYS.food, entries),
+
+  /** Import from Health Connect: replaces rows with the same id and drops the stale ones. */
+  importRows: (rows: FoodEntry[], staleIds: string[]) => {
+    const drop = new Set([...rows.map(r => r.id), ...staleIds])
+    foodStore.save([...foodStore.getAll().filter(e => !drop.has(e.id)), ...rows])
+    deleteRows(foodTable.table, staleIds)
+    pushRows(foodTable.table, rows.map(foodTable.toRow))
+  },
 
   /** @deprecated Manual food entry was removed; meals are imported from Fitia via Health Connect. */
   add: (entry: FoodEntry) => {
     const all = foodStore.getAll()
     foodStore.save([...all, entry])
-    pushRows('food_entries', [foodRow(entry)])
+    pushRows(foodTable.table, [foodTable.toRow(entry)])
   },
 
   remove: (id: string) => {
     foodStore.save(foodStore.getAll().filter(e => e.id !== id))
-    pushDeletes('food_entries', [id])
+    deleteRows(foodTable.table, [id])
   },
 
   forDate: (date: string) => foodStore.getAll().filter(e => e.date === date),
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<FoodEntry>('food_entries', {
-      local: foodStore.getAll, keyOf: e => e.id, toRow: foodRow,
-      fromRow: r => ({
-        id: r.id, date: r.date, time: r.time, name: r.name,
-        calories: r.calories, protein: r.protein, carbs: r.carbs, fat: r.fat,
-        servingSize: r.serving_size, barcode: r.barcode ?? undefined,
-      }),
-    })
-    if (entries) save(KEYS.food, entries.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(foodTable),
 }
 
 // ── Exercise ──────────────────────────────────────────────────────────────────
-const exerciseRow = (e: ExerciseEntry) => ({
-  id: e.id, date: e.date, name: e.name, category: e.category, sets: e.sets,
-  duration_min: e.durationMin ?? null, notes: e.notes ?? null, pr: e.pr ?? false,
-  muscle_groups: getMuscleGroups(e.name),
-})
-
 export const exerciseStore = {
   getAll: () => load<ExerciseEntry[]>(KEYS.exercise, []),
   save: (entries: ExerciseEntry[]) => save(KEYS.exercise, entries),
@@ -97,23 +186,24 @@ export const exerciseStore = {
   add: (entry: ExerciseEntry) => {
     const all = exerciseStore.getAll()
     exerciseStore.save([...all, entry])
-    pushRows('exercise_entries', [exerciseRow(entry)])
+    pushRows(exerciseTable.table, [exerciseTable.toRow(entry)])
   },
 
   remove: (id: string) => {
     exerciseStore.save(exerciseStore.getAll().filter(e => e.id !== id))
-    pushDeletes('exercise_entries', [id])
+    deleteRows(exerciseTable.table, [id])
   },
 
   update: (entry: ExerciseEntry) => {
     exerciseStore.save(exerciseStore.getAll().map(e => e.id === entry.id ? entry : e))
-    pushRows('exercise_entries', [exerciseRow(entry)])
+    pushRows(exerciseTable.table, [exerciseTable.toRow(entry)])
   },
 
   forDate: (date: string) => exerciseStore.getAll().filter(e => e.date === date),
 
-  getPR: (name: string): number => {
-    const entries = exerciseStore.getAll().filter(e => e.name === name)
+  /** Best weight logged; pass the entry being edited as exceptId so it isn't compared with itself. */
+  getPR: (name: string, exceptId?: string): number => {
+    const entries = exerciseStore.getAll().filter(e => e.name === name && e.id !== exceptId)
     let max = 0
     for (const e of entries) {
       for (const s of e.sets) {
@@ -123,25 +213,10 @@ export const exerciseStore = {
     return max
   },
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<ExerciseEntry>('exercise_entries', {
-      local: exerciseStore.getAll, keyOf: e => e.id, toRow: exerciseRow,
-      fromRow: r => ({
-        id: r.id, date: r.date, name: r.name,
-        category: r.category, sets: r.sets,
-        durationMin: r.duration_min ?? undefined,
-        notes: r.notes ?? undefined, pr: r.pr ?? false,
-      }),
-    })
-    if (entries) save(KEYS.exercise, entries.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(exerciseTable),
 }
 
 // ── Weight ────────────────────────────────────────────────────────────────────
-export const weightRow = (e: WeightEntry) => ({
-  id: e.id, date: e.date, time: e.time, weight: e.weight, notes: e.notes ?? null,
-})
-
 export const weightStore = {
   getAll: () => load<WeightEntry[]>(KEYS.weight, []),
   save: (entries: WeightEntry[]) => save(KEYS.weight, entries),
@@ -149,12 +224,18 @@ export const weightStore = {
   add: (entry: WeightEntry) => {
     const all = weightStore.getAll()
     weightStore.save([...all, entry])
-    pushRows('weight_entries', [weightRow(entry)])
+    pushRows(weightTable.table, [weightTable.toRow(entry)])
+  },
+
+  importRows: (rows: WeightEntry[]) => {
+    const ids = new Set(rows.map(r => r.id))
+    weightStore.save([...weightStore.getAll().filter(e => !ids.has(e.id)), ...rows])
+    pushRows(weightTable.table, rows.map(weightTable.toRow))
   },
 
   remove: (id: string) => {
     weightStore.save(weightStore.getAll().filter(e => e.id !== id))
-    pushDeletes('weight_entries', [id])
+    deleteRows(weightTable.table, [id])
   },
 
   latest: () => {
@@ -162,21 +243,10 @@ export const weightStore = {
     return all.length ? all[all.length - 1] : null
   },
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<WeightEntry>('weight_entries', {
-      local: weightStore.getAll, keyOf: e => e.id, toRow: weightRow,
-      fromRow: r => ({
-        id: r.id, date: r.date, time: r.time,
-        weight: r.weight, notes: r.notes ?? undefined,
-      }),
-    })
-    if (entries) save(KEYS.weight, entries.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(weightTable),
 }
 
 // ── Steps ─────────────────────────────────────────────────────────────────────
-const stepsRow = (e: StepsEntry) => ({ id: e.id, date: e.date, steps: e.steps, source: e.source ?? 'manual' })
-
 export const stepsStore = {
   getAll: () => load<StepsEntry[]>(KEYS.steps, []),
   save: (entries: StepsEntry[]) => save(KEYS.steps, entries),
@@ -187,31 +257,18 @@ export const stepsStore = {
     // One entry per day — upsert by date
     const all = stepsStore.getAll().filter(e => e.date !== entry.date)
     stepsStore.save([...all, entry])
-    pushRows('steps_entries', [stepsRow(entry)])
+    pushRows(stepsTable.table, [stepsTable.toRow(entry)], 'date')
   },
 
   remove: (date: string) => {
-    const entry = stepsStore.forDate(date)
     stepsStore.save(stepsStore.getAll().filter(e => e.date !== date))
-    if (entry) pushDeletes('steps_entries', [date])
+    deleteRows(stepsTable.table, [date], 'date')
   },
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<StepsEntry>('steps_entries', {
-      local: stepsStore.getAll, keyOf: e => e.date, toRow: stepsRow,
-      fromRow: r => ({
-        id: r.id, date: r.date, steps: r.steps, source: r.source,
-      }),
-    })
-    if (entries) save(KEYS.steps, entries.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(stepsTable),
 }
 
 // ── Exercise Library ──────────────────────────────────────────────────────────
-const libraryRow = (e: ExerciseLibraryEntry) => ({
-  id: e.id, name: e.name, muscle_groups: e.muscleGroups, category: e.category,
-})
-
 export const exerciseLibraryStore = {
   getAll: () => load<ExerciseLibraryEntry[]>(KEYS.exerciseLibrary, []),
   save: (entries: ExerciseLibraryEntry[]) => save(KEYS.exerciseLibrary, entries),
@@ -223,17 +280,17 @@ export const exerciseLibraryStore = {
 
   add: (entry: ExerciseLibraryEntry) => {
     exerciseLibraryStore.save([...exerciseLibraryStore.getAll(), entry])
-    pushRows('exercises', [libraryRow(entry)])
+    pushRows(libraryTable.table, [libraryTable.toRow(entry)])
   },
 
   update: (entry: ExerciseLibraryEntry) => {
     exerciseLibraryStore.save(exerciseLibraryStore.getAll().map(e => e.id === entry.id ? entry : e))
-    pushRows('exercises', [libraryRow(entry)])
+    pushRows(libraryTable.table, [libraryTable.toRow(entry)])
   },
 
   remove: (id: string) => {
     exerciseLibraryStore.save(exerciseLibraryStore.getAll().filter(e => e.id !== id))
-    pushDeletes('exercises', [id])
+    deleteRows(libraryTable.table, [id])
   },
 
   seedIfEmpty: () => {
@@ -244,32 +301,16 @@ export const exerciseLibraryStore = {
       muscleGroups,
       category: (muscleGroups.includes('cardio') ? 'cardio' : 'strength') as ExerciseLibraryEntry['category'],
     }))
-    // Local only: syncFromRemote uploads the defaults if the remote library is empty.
     exerciseLibraryStore.save(entries)
+    // not uploaded here: the first pull adds only the names the remote is missing
   },
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<ExerciseLibraryEntry>('exercises', {
-      local: exerciseLibraryStore.getAll, keyOf: e => e.id, toRow: libraryRow,
-      fromRow: r => ({
-        id: r.id, name: r.name,
-        muscleGroups: r.muscle_groups ?? [],
-        category: r.category ?? 'strength',
-      }),
-    })
-    if (entries) save(KEYS.exerciseLibrary, entries.sort((a, b) => a.name.localeCompare(b.name)))
-  },
+  syncFromRemote: () => pullTable(libraryTable),
 }
 
 // ── Sync all on app start ─────────────────────────────────────────────────────
-let syncing: Promise<void> | null = null
-/** Safe to call more than once: simultaneous calls share the same run. */
-export function syncAllFromRemote(): Promise<void> {
-  syncing ??= runSync().finally(() => { syncing = null })
-  return syncing
-}
-
-async function runSync() {
+export async function syncAllFromRemote() {
+  await flush()
   await Promise.all([
     foodStore.syncFromRemote(),
     exerciseStore.syncFromRemote(),
@@ -283,7 +324,9 @@ async function runSync() {
     habitStore.syncFromRemote(),
     journalStore.syncFromRemote(),
     mealStore.syncFromRemote(),
+    splitCalendarStore.syncFromRemote(),
   ])
+  await flush() // rows found only on this device during a first pull
 }
 
 
@@ -300,8 +343,6 @@ export const DEFAULT_HABITS: HabitDef[] = [
   { id: 'pushups', name: 'Flexiones', description: '10 al día para seguir fuerza y core',
     icon: 'activity', kind: 'count', target: 10, unit: 'reps', priority: 'normal', order: 5 },
 ]
-
-const habitLogRow = (l: HabitLog) => ({ id: l.id, habit_id: l.habitId, date: l.date, value: l.value })
 
 export const habitStore = {
   getDefs: (): HabitDef[] => {
@@ -328,8 +369,8 @@ export const habitStore = {
     const rest = habitStore.getLogs().filter(l => l.id !== id)
     const v = Math.max(0, value)
     save(KEYS.habitLogs, v > 0 ? [...rest, { id, habitId, date, value: v }] : rest)
-    if (v > 0) pushRows('habit_logs', [habitLogRow({ id, habitId, date, value: v })])
-    else pushDeletes('habit_logs', [id])
+    if (v > 0) pushRows(habitTable.table, [habitTable.toRow({ id, habitId, date, value: v })])
+    else deleteRows(habitTable.table, [id])
   },
 
   isDone: (h: HabitDef, date: string): boolean => {
@@ -358,13 +399,7 @@ export const habitStore = {
     return n
   },
 
-  syncFromRemote: async () => {
-    const logs = await pullMerged<HabitLog>('habit_logs', {
-      local: habitStore.getLogs, keyOf: l => l.id, toRow: habitLogRow,
-      fromRow: r => ({ id: r.id, habitId: r.habit_id, date: r.date, value: r.value }),
-    })
-    if (logs) save(KEYS.habitLogs, logs.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(habitTable),
 }
 
 
@@ -429,11 +464,11 @@ export const journalStore = {
   save: (entry: JournalEntry) => {
     const next = { ...entry, updatedAt: new Date().toISOString() }
     save(KEYS.journal, [...journalStore.getAll().filter(e => e.date !== entry.date), next])
-    pushRows('journal_entries', [journalRow(next)], 700) // wait for a pause while typing
+    pushRows('journal_entries', [journalRow(next)], 'date')
   },
 
   syncFromRemote: async () => {
-    const data = await fetchAll('journal_entries') as any[] | null
+    const data = await fetchAll('journal_entries', 'date') as any[] | null
     if (!data) return
     const byDate = new Map(journalStore.getAll().map(e => [e.date, e]))
     const remoteAt = new Map(data.map(r => [r.date as string, (r.updated_at ?? '') as string]))
@@ -449,7 +484,7 @@ export const journalStore = {
     const entries = [...byDate.values()]
     save(KEYS.journal, entries)
     // upload whatever is newer on this device
-    pushRows('journal_entries', entries.filter(e => e.updatedAt > (remoteAt.get(e.date) ?? '')).map(journalRow))
+    pushRows('journal_entries', entries.filter(e => e.updatedAt > (remoteAt.get(e.date) ?? '')).map(journalRow), 'date')
   },
 }
 
@@ -463,13 +498,13 @@ export const mealStore = {
   update: (fn: (m: MealPrep) => MealPrep) => {
     const next = { ...fn(mealStore.get()), updatedAt: new Date().toISOString() }
     save(KEYS.mealPrep, next)
-    pushRows('meal_prep', [mealRow(next)], 700)
+    pushRows('meal_prep', [mealRow(next)])
   },
 
   lunchFor: (date: string): string => mealStore.get().lunches[date]?.trim() ?? '',
 
   syncFromRemote: async () => {
-    const data = await fetchAll('meal_prep')
+    const data = await fetchAll('meal_prep', 'id')
     if (!data) return
     const remote = data.find(r => r.id === 'main')?.data as MealPrep | undefined
     const local = mealStore.get()
@@ -493,10 +528,6 @@ export const settingsStore = {
 }
 
 // ── Workout Plans ─────────────────────────────────────────────────────────────
-const planRow = (p: WeeklyPlan) => ({
-  id: p.id, name: p.name, schedule: p.schedule, templates: p.templates, floating: p.floating, active: p.active,
-})
-
 export const workoutPlanStore = {
   getAll: () => load<WeeklyPlan[]>(KEYS.workoutPlans, []),
   save: (plans: WeeklyPlan[]) => save(KEYS.workoutPlans, plans),
@@ -505,24 +536,21 @@ export const workoutPlanStore = {
     workoutPlanStore.getAll().find(p => p.active) ?? null,
 
   add: (plan: WeeklyPlan) => {
-    const all = workoutPlanStore.getAll().map(p =>
-      plan.active ? { ...p, active: false } : p
-    )
-    workoutPlanStore.save([...all, plan])
-    // activating a plan deactivates the others
-    pushRows('workout_plans', (plan.active ? [...all, plan] : [plan]).map(planRow))
+    workoutPlanStore.save([...workoutPlanStore.getAll(), plan])
+    pushRows(planTable.table, [planTable.toRow(plan)])
+    if (plan.active) workoutPlanStore.setActive(plan.id)
   },
 
   setActive: (id: string) => {
-    workoutPlanStore.save(
-      workoutPlanStore.getAll().map(p => ({ ...p, active: p.id === id }))
-    )
-    pushRows('workout_plans', workoutPlanStore.getAll().map(planRow))
+    const before = workoutPlanStore.getAll()
+    const after = before.map(p => p.active === (p.id === id) ? p : { ...p, active: p.id === id })
+    workoutPlanStore.save(after)
+    pushRows(planTable.table, after.filter((p, i) => p !== before[i]).map(planTable.toRow))
   },
 
   remove: (id: string) => {
     workoutPlanStore.save(workoutPlanStore.getAll().filter(p => p.id !== id))
-    pushDeletes('workout_plans', [id])
+    deleteRows(planTable.table, [id])
   },
 
   getTemplateForDay: (dow: number): WorkoutTemplate | null => {
@@ -547,38 +575,41 @@ export const workoutPlanStore = {
   },
 
   syncFromRemote: async () => {
-    const entries = await pullMerged<WeeklyPlan>('workout_plans', {
-      local: workoutPlanStore.getAll, keyOf: e => e.id, toRow: planRow,
-      fromRow: r => ({
-        id: r.id, name: r.name, schedule: r.schedule,
-        templates: r.templates, floating: r.floating, active: r.active,
-        createdAt: r.created_at,
-      }),
-    })
-    if (entries) save(KEYS.workoutPlans, entries)
+    const wasActive = workoutPlanStore.getActive()?.id
+    if (!await pullTable(planTable)) return false
+    // two devices may each have activated a plan: the one in use here wins
+    const active = workoutPlanStore.getAll().filter(p => p.active)
+    if (active.length > 1) workoutPlanStore.setActive((active.find(p => p.id === wasActive) ?? active[0]).id)
+    return true
   },
 }
 
-// ── Body Measurements ─────────────────────────────────────────────────────────
-const bodyRow = (e: BodyMeasurement) => ({
-  id: e.id, date: e.date,
-  waist_cm: e.waistCm ?? null, belly_cm: e.bellyCm ?? null, chest_cm: e.chestCm ?? null,
-  left_arm_cm: e.leftArmCm ?? null, right_arm_cm: e.rightArmCm ?? null,
-  hips_and_buttocks_cm: e.hipsAndButtocksCm ?? null, notes: e.notes ?? null,
-})
+// ── Split calendar ───────────────────────────────────────────────
+/** date (YYYY-MM-DD) -> WorkoutTemplate.id or 'rest' */
+export const splitCalendarStore = {
+  get: () => load<Record<string, string>>(KEYS.splitCalendar, {}),
+  save: (calendar: Record<string, string>) => {
+    const before = splitCalendarStore.get()
+    save(KEYS.splitCalendar, calendar)
+    pushRows(calendarTable.table, Object.entries(calendar).filter(([d, id]) => before[d] !== id).map(calendarRow), 'date')
+  },
 
+  syncFromRemote: () => pullTable(calendarTable),
+}
+
+// ── Body Measurements ─────────────────────────────────────────────────────────
 export const bodyMeasurementStore = {
   getAll: () => load<BodyMeasurement[]>(KEYS.bodyMeasurements, []),
   save: (entries: BodyMeasurement[]) => save(KEYS.bodyMeasurements, entries),
 
   add: (e: BodyMeasurement) => {
     bodyMeasurementStore.save([...bodyMeasurementStore.getAll(), e])
-    pushRows('body_measurements', [bodyRow(e)])
+    pushRows(measurementTable.table, [measurementTable.toRow(e)])
   },
 
   remove: (id: string) => {
     bodyMeasurementStore.save(bodyMeasurementStore.getAll().filter(e => e.id !== id))
-    pushDeletes('body_measurements', [id])
+    deleteRows(measurementTable.table, [id])
   },
 
   latest: (): BodyMeasurement | null => {
@@ -590,30 +621,10 @@ export const bodyMeasurementStore = {
     return all[0] ?? null
   },
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<BodyMeasurement>('body_measurements', {
-      local: bodyMeasurementStore.getAll, keyOf: e => e.id, toRow: bodyRow,
-      fromRow: r => ({
-        id: r.id, date: r.date,
-        waistCm: r.waist_cm ?? undefined,
-        bellyCm: r.belly_cm ?? undefined,
-        chestCm: r.chest_cm ?? undefined,
-        leftArmCm: r.left_arm_cm ?? undefined,
-        rightArmCm: r.right_arm_cm ?? undefined,
-        hipsAndButtocksCm: r.hips_and_buttocks_cm ?? undefined,
-        notes: r.notes ?? undefined,
-      }),
-    })
-    if (entries) save(KEYS.bodyMeasurements, entries.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(measurementTable),
 }
 
 // ── Sleep ─────────────────────────────────────────────────────────────────────
-const sleepRow = (e: SleepEntry) => ({
-  id: e.id, date: e.date, bedtime_iso: e.bedtimeISO, wake_iso: e.wakeISO,
-  quality_score: e.qualityScore ?? null, notes: e.notes ?? null,
-})
-
 export const sleepStore = {
   getAll: () => load<SleepEntry[]>(KEYS.sleep, []),
   save: (entries: SleepEntry[]) => save(KEYS.sleep, entries),
@@ -623,13 +634,12 @@ export const sleepStore = {
   set: (entry: SleepEntry) => {
     const all = sleepStore.getAll().filter(e => e.date !== entry.date)
     sleepStore.save([...all, entry])
-    pushRows('sleep_entries', [sleepRow(entry)])
+    pushRows(sleepTable.table, [sleepTable.toRow(entry)], 'date')
   },
 
   remove: (date: string) => {
-    const entry = sleepStore.forDate(date)
     sleepStore.save(sleepStore.getAll().filter(e => e.date !== date))
-    if (entry) pushDeletes('sleep_entries', [date])
+    deleteRows(sleepTable.table, [date], 'date')
   },
 
   avgDurationHours: (dates: string[]): number => {
@@ -641,19 +651,7 @@ export const sleepStore = {
     return Math.round((durations.reduce((s, d) => s + d, 0) / durations.length) * 10) / 10
   },
 
-  syncFromRemote: async () => {
-    const entries = await pullMerged<SleepEntry>('sleep_entries', {
-      local: sleepStore.getAll, keyOf: e => e.date, toRow: sleepRow,
-      fromRow: r => ({
-        id: r.id, date: r.date,
-        bedtimeISO: r.bedtime_iso,
-        wakeISO: r.wake_iso,
-        qualityScore: r.quality_score ?? undefined,
-        notes: r.notes ?? undefined,
-      }),
-    })
-    if (entries) save(KEYS.sleep, entries.sort(byDateTime))
-  },
+  syncFromRemote: () => pullTable(sleepTable),
 }
 
 // ── Day Scores / Rewards ──────────────────────────────────────────────────────

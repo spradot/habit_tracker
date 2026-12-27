@@ -1,7 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Health } from '@capgo/capacitor-health'
-import { foodStore, stepsStore, weightStore, foodRow, weightRow } from './storage'
-import { pushRows, pushDeletes } from './sync'
+import { foodStore, stepsStore, weightStore } from './storage'
 import type { FoodEntry, WeightEntry } from './types'
 
 // Health Connect only exists inside the native Android app (Capacitor build).
@@ -78,15 +77,7 @@ function syncMeals(meals: HcMeal[], from: string) {
   // (deleted in Fitia) plus the legacy per-day totals get removed.
   const stale = foodStore.getAll().filter(e =>
     e.id.startsWith(LEGACY_FOOD_PREFIX) || (e.id.startsWith(FOOD_PREFIX) && e.date >= from && !keep.has(e.id)))
-  const staleIds = new Set(stale.map(e => e.id))
-
-  foodStore.save([
-    ...foodStore.getAll().filter(e => !keep.has(e.id) && !staleIds.has(e.id)),
-    ...rows,
-  ])
-
-  pushDeletes('food_entries', [...staleIds])
-  pushRows('food_entries', rows.map(foodRow))
+  foodStore.importRows(rows, stale.map(e => e.id))
   return rows.length
 }
 
@@ -110,9 +101,7 @@ async function syncWeights(start: Date, end: Date) {
       }
     })
   if (!rows.length) return 0
-  const ids = new Set(rows.map(r => r.id))
-  weightStore.save([...weightStore.getAll().filter(e => !ids.has(e.id)), ...rows])
-  pushRows('weight_entries', rows.map(weightRow))
+  weightStore.importRows(rows)
   return rows.length
 }
 

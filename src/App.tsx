@@ -1,6 +1,11 @@
 import { useState, useEffect } from 'react'
 import { LayoutDashboard, Utensils, Dumbbell, Scale, Footprints, Settings, Activity, ListChecks } from 'lucide-react'
-import { syncAllFromRemote, backfillScores, exerciseLibraryStore } from './storage'
+import { syncAllFromRemote, backfillScores, exerciseLibraryStore, exerciseStore, splitCalendarStore } from './storage'
+import { supabase } from './supabase'
+import { checkAccess } from './auth'
+import { flush, syncErrors } from './sync'
+import { pullGymCommands, uploadToday, notifySynced } from './gymDay'
+import { installWeekendSplit } from './weekendSplit'
 import { scheduleReminders } from './reminders'
 import ReminderOverlay from './components/ReminderOverlay'
 import HabitsPage from './pages/HabitsPage'
@@ -25,17 +30,51 @@ const NAV_TABS: { id: Tab; label: string; Icon: typeof LayoutDashboard }[] = [
 ]
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('habits')
+  const [tab, setTab] = useState<Tab>('exercise')
   const [rev, setRev] = useState(0) // bumped when the reminder overlay changes data, to refresh the pages
 
   useEffect(() => {
     scheduleReminders().catch(console.warn)
     exerciseLibraryStore.seedIfEmpty()
-    backfillScores()
-    syncAllFromRemote().then(() => {
-      exerciseLibraryStore.seedIfEmpty()
+    if (!supabase) {
       backfillScores()
-    })
+      return
+    }
+    let running = false
+    let synced = false // the first sync that gets through is a full one
+    const sync = async () => {
+      if (running) return
+      running = true
+      try {
+        if (!await checkAccess()) return
+        const full = !synced
+        if (full) {
+          await syncAllFromRemote()
+          if (!syncErrors.workout_plans) installWeekendSplit()
+          backfillScores()
+          uploadToday()
+          synced = true
+        } else {
+          await flush()
+          await Promise.all([exerciseStore.syncFromRemote(), splitCalendarStore.syncFromRemote()])
+        }
+        await pullGymCommands()
+      } finally {
+        running = false
+        notifySynced()
+      }
+    }
+    void sync()
+    // pick up what Claude changed while the app was open or in the background
+    const refresh = () => { if (document.visibilityState === 'visible') void sync() }
+    const timer = setInterval(refresh, 60_000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+    }
   }, [])
 
   const wide = tab === 'habits'
