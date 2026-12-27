@@ -113,8 +113,7 @@ create index if not exists day_scores_date_idx           on day_scores          
 create index if not exists exercises_name_idx            on exercises            (name);
 
 -- ── Row Level Security ────────────────────────────────────────────────────────
--- Single-user app. Anon key is kept private in .env (never committed).
--- Upgrade to auth.uid() policies if you add multi-user support later.
+-- Tables start locked. Run auth.sql afterwards to give access to the owner account.
 
 alter table food_entries       enable row level security;
 alter table exercise_entries   enable row level security;
@@ -126,25 +125,7 @@ alter table sleep_entries      enable row level security;
 alter table day_scores         enable row level security;
 alter table exercises          enable row level security;
 
-drop policy if exists "allow all" on food_entries;
-drop policy if exists "allow all" on exercise_entries;
-drop policy if exists "allow all" on weight_entries;
-drop policy if exists "allow all" on steps_entries;
-drop policy if exists "allow all" on workout_plans;
-drop policy if exists "allow all" on body_measurements;
-drop policy if exists "allow all" on sleep_entries;
-drop policy if exists "allow all" on day_scores;
-drop policy if exists "allow all" on exercises;
 
-create policy "allow all" on food_entries      for all using (true) with check (true);
-create policy "allow all" on exercise_entries  for all using (true) with check (true);
-create policy "allow all" on weight_entries    for all using (true) with check (true);
-create policy "allow all" on steps_entries     for all using (true) with check (true);
-create policy "allow all" on workout_plans     for all using (true) with check (true);
-create policy "allow all" on body_measurements for all using (true) with check (true);
-create policy "allow all" on sleep_entries     for all using (true) with check (true);
-create policy "allow all" on day_scores        for all using (true) with check (true);
-create policy "allow all" on exercises         for all using (true) with check (true);
 
 -- ── Migrations (run once against existing tables) ─────────────────────────────
 
@@ -166,8 +147,6 @@ create table if not exists habit_logs (
 );
 create index if not exists habit_logs_date_idx on habit_logs (date);
 alter table habit_logs enable row level security;
-drop policy if exists "allow all" on habit_logs;
-create policy "allow all" on habit_logs for all using (true) with check (true);
 
 -- ── Diario diario + almuerzos/compras ────────────────────────────────────────
 create table if not exists journal_entries (
@@ -186,7 +165,3 @@ create table if not exists meal_prep (
 
 alter table journal_entries enable row level security;
 alter table meal_prep       enable row level security;
-drop policy if exists "allow all" on journal_entries;
-drop policy if exists "allow all" on meal_prep;
-create policy "allow all" on journal_entries for all using (true) with check (true);
-create policy "allow all" on meal_prep       for all using (true) with check (true);

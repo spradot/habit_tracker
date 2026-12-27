@@ -102,5 +102,4 @@ create table if not exists exercises (
 create index if not exists exercises_name_idx on exercises (name);
 
 alter table exercises enable row level security;
-drop policy if exists "allow all" on exercises;
-create policy "allow all" on exercises for all using (true) with check (true);
+-- access is granted by auth.sql

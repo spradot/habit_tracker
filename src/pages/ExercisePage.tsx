@@ -1,11 +1,16 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Plus, Trash2, ChevronLeft, ChevronRight, Trophy, ChevronDown, ChevronUp, Pencil, Sparkles, RefreshCw, ClipboardList, BookOpen, CheckCircle2, Circle, Library } from 'lucide-react'
+import { Plus, Trash2, ChevronLeft, ChevronRight, Trophy, ChevronDown, ChevronUp, Pencil, Sparkles, RefreshCw, ClipboardList, BookOpen, CheckCircle2, Circle, Library, CalendarDays, Share2 } from 'lucide-react'
 import { exerciseStore, workoutPlanStore, settingsStore, refreshTodayScore, exerciseLibraryStore } from '../storage'
 import { today, uid, fmtDate, last7Days } from '../utils'
 import type { ExerciseEntry, ExerciseSet, WeeklyPlan, WorkoutTemplate, MuscleGroup, ExerciseLibraryEntry } from '../types'
 import { getWorkoutRecommendation, type WorkoutRecommendation } from '../gemini'
 import { DEFAULT_PLAN_TEMPLATES, getMuscleGroups } from '../exerciseData'
 import Card from '../components/Card'
+import TodayWorkout from '../components/TodayWorkout'
+import SetEditor, { cleanSets } from '../components/SetEditor'
+import SplitCalendar from '../components/SplitCalendar'
+import { shareSession } from '../shareSession'
+import { SYNC_EVENT } from '../sync'
 
 const CATEGORIES = ['strength', 'cardio', 'mobility'] as const
 const PRESETS = ['Bench Press', 'Squat', 'Deadlift', 'OHP', 'Pull-up', 'Lat Pulldown', 'Row Machine', 'Overhead Press', 'Lateral Raise', 'Hammer Curl', 'Tricep Pushdown', 'Plank', 'Treadmill', 'Cycling']
@@ -14,11 +19,38 @@ const MUSCLE_GROUPS: MuscleGroup[] = ['chest', 'back', 'shoulders', 'biceps', 't
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const DAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
+const DRAFT_KEY = 'ht_exercise_draft'
+
+interface FormState {
+  name: string
+  category: ExerciseEntry['category']
+  muscleGroup: MuscleGroup | null
+  sets: ExerciseSet[]
+  durationMin: string
+  notes: string
+  timeMode: boolean
+}
+
+const EMPTY_FORM: FormState = {
+  name: '', category: 'strength', muscleGroup: null,
+  sets: [{ reps: 0, weight: 0, unit: 'kg' }],
+  durationMin: '', notes: '', timeMode: false,
+}
+
+function loadDraft(): FormState {
+  try {
+    return JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null') ?? EMPTY_FORM
+  } catch {
+    return EMPTY_FORM
+  }
+}
+
 export default function ExercisePage() {
-  const [view, setView] = useState<'log' | 'plan' | 'library'>('log')
+  const [view, setView] = useState<'log' | 'plan' | 'calendar' | 'library'>('log')
   const [date, setDate] = useState(today())
   const [entries, setEntries] = useState<ExerciseEntry[]>([])
-  const [showForm, setShowForm] = useState(false)
+  const [showForm, setShowForm] = useState(() => localStorage.getItem(DRAFT_KEY) !== null)
+  const [shareMsg, setShareMsg] = useState('')
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editSets, setEditSets] = useState<ExerciseSet[]>([])
@@ -32,12 +64,12 @@ export default function ExercisePage() {
   const [showManagePlans, setShowManagePlans] = useState(false)
   const [weekExercises, setWeekExercises] = useState<ExerciseEntry[]>([])
 
-  const [form, setForm] = useState({
-    name: '', category: 'strength' as ExerciseEntry['category'],
-    muscleGroup: null as MuscleGroup | null,
-    sets: [{ reps: 0, weight: 0, unit: 'kg' }] as ExerciseSet[],
-    durationMin: '', notes: '', timeMode: false,
-  })
+  const [form, setForm] = useState<FormState>(loadDraft)
+  // keep the half-typed exercise if the app is closed between sets
+  useEffect(() => {
+    if (showForm) localStorage.setItem(DRAFT_KEY, JSON.stringify(form))
+    else localStorage.removeItem(DRAFT_KEY)
+  }, [form, showForm])
   const [nameSuggestions, setNameSuggestions] = useState<string[]>([])
   const [allExerciseNames, setAllExerciseNames] = useState<string[]>([])
 
@@ -79,6 +111,10 @@ export default function ExercisePage() {
 
   const reload = useCallback(() => setEntries(exerciseStore.forDate(date)), [date])
   useEffect(() => { reload() }, [reload])
+  useEffect(() => {
+    window.addEventListener(SYNC_EVENT, reload)
+    return () => window.removeEventListener(SYNC_EVENT, reload)
+  }, [reload])
   useEffect(() => { loadAllNames() }, [loadAllNames])
   useEffect(() => { if (view === 'library') reloadLibrary() }, [view, reloadLibrary])
 
@@ -134,7 +170,7 @@ export default function ExercisePage() {
   const updateSet = (i: number, field: keyof ExerciseSet, val: string | number) => {
     setForm(f => {
       const sets = [...f.sets]
-      sets[i] = { ...sets[i], [field]: typeof val === 'string' && field !== 'unit' ? Number(val) : val }
+      sets[i] = { ...sets[i], [field]: field === 'rir' && val === '' ? undefined : typeof val === 'string' && field !== 'unit' ? Number(val) : val }
       return { ...f, sets }
     })
   }
@@ -159,26 +195,21 @@ export default function ExercisePage() {
     loadAllNames()
     setShowForm(false)
     setNameSuggestions([])
-    setForm({ name: '', category: 'strength', muscleGroup: null, sets: [{ reps: 0, weight: 0, unit: 'kg' }], durationMin: '', notes: '', timeMode: false })
+    setForm(EMPTY_FORM)
   }
 
   const remove = (id: string) => { exerciseStore.remove(id); reload(); refreshTodayScore() }
 
   const startEdit = (e: ExerciseEntry) => { setEditSets(e.sets.map(s => ({ ...s }))); setEditingId(e.id) }
   const cancelEdit = () => setEditingId(null)
-  const updateEditSet = (i: number, field: keyof ExerciseSet, val: string) => {
-    setEditSets(prev => {
-      const next = [...prev]
-      next[i] = { ...next[i], [field]: field === 'unit' ? val : Number(val) }
-      return next
-    })
-  }
   const saveEdit = (entry: ExerciseEntry) => {
-    const prevPR = exerciseStore.getPR(entry.name)
-    const maxWeight = Math.max(...editSets.map(s => s.weight), 0)
+    const prevPR = exerciseStore.getPR(entry.name, entry.id)
+    const sets = cleanSets(editSets)
+    if (!sets.length) return
+    const maxWeight = Math.max(...sets.map(s => s.weight), 0)
     const isTimed = editSets[0]?.durationSec !== undefined
     const isPR = entry.category === 'strength' && !isTimed && maxWeight > prevPR && maxWeight > 0
-    exerciseStore.update({ ...entry, sets: editSets, pr: isPR })
+    exerciseStore.update({ ...entry, sets, pr: isPR })
     setEditingId(null)
     reload()
     refreshTodayScore()
@@ -287,6 +318,12 @@ export default function ExercisePage() {
           <BookOpen size={15} /> Plan
         </button>
         <button
+          onClick={() => setView('calendar')}
+          className={`flex-1 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 transition-colors ${view === 'calendar' ? 'bg-slate-600 text-white' : 'text-slate-400'}`}
+        >
+          <CalendarDays size={15} /> Agenda
+        </button>
+        <button
           onClick={() => setView('library')}
           className={`flex-1 py-2 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 transition-colors ${view === 'library' ? 'bg-slate-600 text-white' : 'text-slate-400'}`}
         >
@@ -311,6 +348,8 @@ export default function ExercisePage() {
               <div className="flex-1"><p className="text-xl font-bold text-amber-400">{entries.filter(e => e.pr).length}</p><p className="text-xs text-slate-400">PRs</p></div>
             </Card>
           )}
+
+          {date === today() && <TodayWorkout key={date} date={date} onSaved={() => { reload(); loadAllNames() }} />}
 
           <button onClick={() => setShowForm(v => !v)} className="w-full bg-emerald-600 rounded-2xl py-3 flex items-center justify-center gap-2 text-sm font-medium">
             <Plus size={18} /> Log Exercise
@@ -407,8 +446,9 @@ export default function ExercisePage() {
                         <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" type="number" placeholder="Seconds" value={set.durationSec || ''} onChange={e => updateSet(i, 'durationSec', e.target.value)} />
                       ) : (
                         <>
-                          <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" type="number" placeholder="Reps" value={set.reps || ''} onChange={e => updateSet(i, 'reps', e.target.value)} />
-                          <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" type="number" placeholder="Weight" value={set.weight || ''} onChange={e => updateSet(i, 'weight', e.target.value)} />
+                          <input className="flex-1 min-w-0 bg-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" type="number" placeholder="Reps" value={set.reps || ''} onChange={e => updateSet(i, 'reps', e.target.value)} />
+                          <input className="flex-1 min-w-0 bg-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" type="number" placeholder="Weight" value={set.weight || ''} onChange={e => updateSet(i, 'weight', e.target.value)} />
+                          <input className="w-12 min-w-0 bg-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" type="number" placeholder="RIR" value={set.rir ?? ''} onChange={e => updateSet(i, 'rir', e.target.value)} />
                           <select className="bg-slate-700 rounded-lg px-1 py-1.5 text-sm outline-none" value={set.unit} onChange={e => updateSet(i, 'unit', e.target.value)}>
                             <option value="kg">kg</option>
                             <option value="lbs">lbs</option>
@@ -428,6 +468,18 @@ export default function ExercisePage() {
                 <button onClick={save} className="flex-1 bg-emerald-600 rounded-xl py-2 text-sm font-medium">Save</button>
               </div>
             </Card>
+          )}
+
+          {entries.length > 0 && (
+            <>
+              <button
+                onClick={async () => setShareMsg(await shareSession(date, entries))}
+                className="w-full bg-amber-600/20 border border-amber-600/40 rounded-2xl py-3 flex items-center justify-center gap-2 text-sm text-amber-300 font-medium"
+              >
+                <Share2 size={16} /> Revisar sesión con Claude
+              </button>
+              {shareMsg && <p className="text-xs text-slate-400 text-center">{shareMsg}</p>}
+            </>
           )}
 
           <div className="space-y-2">
@@ -462,31 +514,7 @@ export default function ExercisePage() {
                   <div className="mt-3 border-t border-slate-700 pt-2 space-y-2">
                     {editingId === e.id ? (
                       <>
-                        {editSets.map((s, i) => (
-                          <div key={i} className="flex gap-2 items-center">
-                            <span className="text-xs text-slate-500 w-9">Set {i + 1}</span>
-                            {s.durationSec !== undefined ? (
-                              <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" placeholder="Seconds" value={s.durationSec || ''} onChange={ev => updateEditSet(i, 'durationSec', ev.target.value)} />
-                            ) : (
-                              <>
-                                <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" value={s.reps || ''} onChange={ev => updateEditSet(i, 'reps', ev.target.value)} />
-                                <input className="flex-1 bg-slate-700 rounded-lg px-2 py-1 text-sm outline-none text-center" type="number" value={s.weight || ''} onChange={ev => updateEditSet(i, 'weight', ev.target.value)} />
-                                <select className="bg-slate-700 rounded-lg px-1 py-1 text-sm outline-none" value={s.unit} onChange={ev => updateEditSet(i, 'unit', ev.target.value)}>
-                                  <option value="kg">kg</option>
-                                  <option value="lbs">lbs</option>
-                                </select>
-                              </>
-                            )}
-                            {editSets.length > 1 && <button onClick={() => setEditSets(prev => prev.filter((_, j) => j !== i))} className="text-slate-500 active:text-rose-400"><Trash2 size={14} /></button>}
-                          </div>
-                        ))}
-                        <button onClick={() => setEditSets(prev => {
-                          const last = prev[prev.length - 1]
-                          return [...prev, last?.durationSec !== undefined
-                            ? { reps: 0, weight: 0, unit: 'kg' as const, durationSec: last.durationSec }
-                            : { reps: 0, weight: last?.weight ?? 0, unit: last?.unit ?? 'kg' }
-                          ]
-                        })} className="text-xs text-emerald-400">+ Add set</button>
+                        <SetEditor sets={editSets} timed={editSets[0]?.durationSec !== undefined} onChange={setEditSets} />
                         <div className="flex gap-2 pt-1">
                           <button onClick={cancelEdit} className="flex-1 bg-slate-700 rounded-xl py-1.5 text-xs">Cancel</button>
                           <button onClick={() => saveEdit(e)} className="flex-1 bg-emerald-600 rounded-xl py-1.5 text-xs font-medium">Save</button>
@@ -503,6 +531,8 @@ export default function ExercisePage() {
                               <>
                                 <span>{s.reps} reps</span>
                                 <span>{s.weight} {s.unit}</span>
+                                {s.rir !== undefined && <span>RIR {s.rir}</span>}
+                                {s.drops?.map((d, k) => <span key={k} className="text-amber-400">↓ {d.reps}×{d.weight}</span>)}
                                 <span className="text-slate-500">{Math.round(s.reps * s.weight)} vol</span>
                               </>
                             )}
@@ -705,6 +735,8 @@ export default function ExercisePage() {
           </Card>
         </div>
       )}
+
+      {view === 'calendar' && <SplitCalendar />}
 
       {/* ── LIBRARY VIEW ── */}
       {view === 'library' && (

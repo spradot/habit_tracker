@@ -25,6 +25,13 @@ android {
     }
 }
 
+// -PgymHotfix builds a second app ("HabitTrack Gym") that installs next to the existing one,
+// so a build signed with a different debug key never forces an uninstall (and data loss).
+if (project.hasProperty('gymHotfix')) {
+    android.buildTypes.debug.applicationIdSuffix = '.gym'
+    android.sourceSets.debug.res.srcDirs = ['src/gym/res']
+}
+
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
