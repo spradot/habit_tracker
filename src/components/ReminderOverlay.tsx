@@ -52,7 +52,14 @@ export default function ReminderOverlay({ onClose }: { onClose: () => void }) {
     <div role="dialog" aria-modal="true" aria-label="Pendientes del día"
       className="fixed inset-0 z-[100] bg-slate-950 flex flex-col overflow-y-auto">
       <div className="mx-auto w-full max-w-lg p-5 pt-10 flex-1 flex flex-col">
-        <p className="text-xs uppercase tracking-wide text-emerald-400">{names}</p>
+        <div className="flex items-center justify-between gap-3 min-h-11">
+          <p className="text-xs uppercase tracking-wide text-emerald-400">{names}</p>
+          {!finished && (
+            <button onClick={postpone} className="shrink-0 h-11 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm text-slate-200">
+              Más tarde ({SNOOZE_HOURS} h)
+            </button>
+          )}
+        </div>
         <h1 className="text-2xl font-bold mt-1">{finished ? '¡Todo listo!' : `Te faltan ${left}`}</h1>
         <p className="text-sm text-slate-400 mt-1">
           {finished ? 'Completaste lo pendiente. Buen trabajo.' : 'Marca todo para continuar. Empieza por lo más importante.'}
@@ -91,11 +98,6 @@ export default function ReminderOverlay({ onClose }: { onClose: () => void }) {
           className="mt-6 h-12 rounded-xl bg-emerald-600 enabled:hover:bg-emerald-500 text-white font-semibold disabled:opacity-30 disabled:cursor-not-allowed">
           {finished ? 'Continuar' : `Faltan ${left} para continuar`}
         </button>
-        {!finished && (
-          <button onClick={postpone} className="mt-2 h-12 rounded-xl text-sm text-slate-300 hover:bg-slate-800">
-            Más tarde (en {SNOOZE_HOURS} h)
-          </button>
-        )}
       </div>
     </div>
   )
